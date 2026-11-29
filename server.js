@@ -4,6 +4,7 @@
 // mobile web app from ./public, stores data via ./lib/store (JSON file),
 // and punch photos as files under DATA_DIR/photos.
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -25,6 +26,7 @@ const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'data');
 const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || '').replace(/\/$/, '');
 const TIMEZONE = process.env.APP_TIMEZONE || 'America/Los_Angeles';
+const NTFY_BASE_URL = (process.env.NTFY_BASE_URL || 'https://ntfy.sh').replace(/\/$/, '');
 
 const store = new Store(DATA_DIR);
 const db = store.db;
@@ -140,6 +142,77 @@ function savePhoto(punchId, base64) {
   return name;
 }
 
+// ---------- outside-fence attempts + phone alerts (ntfy) ----------
+// Topic: NTFY_TOPIC env override, else generated once and persisted in
+// settings so it is stable across restarts. Manager-only information —
+// it is never exposed on employee/public endpoints.
+function alertTopic() {
+  if (process.env.NTFY_TOPIC) return process.env.NTFY_TOPIC;
+  if (!db.settings.alertTopic) {
+    db.settings.alertTopic = 'clockin-alerts-' + crypto.randomBytes(8).toString('hex');
+    store.save();
+  }
+  return db.settings.alertTopic;
+}
+alertTopic(); // generate + persist on first start
+
+function fmtLocalTime(ts) {
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: TIMEZONE, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+  }).format(new Date(ts));
+}
+
+// POST a plain-text message to the ntfy topic. Resolves true/false; never
+// rejects. Short timeout so a dead network can never stall a punch.
+function postNtfy(bodyText, title) {
+  return new Promise((resolve) => {
+    let u;
+    try { u = new URL(NTFY_BASE_URL + '/' + encodeURIComponent(alertTopic())); }
+    catch { return resolve(false); }
+    const lib = u.protocol === 'http:' ? http : https;
+    const req = lib.request({
+      method: 'POST', hostname: u.hostname,
+      port: u.port || (u.protocol === 'http:' ? 80 : 443),
+      path: u.pathname + u.search,
+      headers: { 'Content-Type': 'text/plain', Title: title },
+      timeout: 4000,
+    }, (r) => {
+      r.resume();
+      r.on('end', () => resolve(r.statusCode >= 200 && r.statusCode < 300));
+    });
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+    req.on('error', () => resolve(false));
+    req.end(bodyText);
+  });
+}
+
+// Record a geofence-rejected punch attempt, then fire the phone alert
+// WITHOUT awaiting it — the rejection response must not wait on ntfy.
+function logAttempt(emp, site, b, dist) {
+  const attempt = {
+    id: store.id(), seq: store.nextSeq(),
+    employeeId: emp.id, employeeName: emp.name,
+    siteId: site.id, siteName: site.name,
+    type: b.type, at: Date.now(), lat: b.lat, lng: b.lng,
+    distanceFt: dist, radiusFt: site.radiusFt, photoFile: null,
+  };
+  if (b.photo) {
+    attempt.photoFile = savePhoto(attempt.id, String(b.photo).replace(/^data:image\/\w+;base64,/, ''));
+  }
+  db.attempts.push(attempt);
+  store.save();
+  const label = attempt.type === 'in' ? 'clock-in' : attempt.type.replace(/_/g, ' ');
+  postNtfy(
+    `Outside-fence ${label} attempt: ${attempt.employeeName} at ${attempt.siteName} — ${attempt.distanceFt.toLocaleString()} ft away (fence ${attempt.radiusFt} ft), ${fmtLocalTime(attempt.at)}`,
+    'Clock-in alert: outside geofence',
+  ).catch(() => {});
+  return attempt;
+}
+const pubAttempt = (a) => ({
+  ...a,
+  photoUrl: a.photoFile ? `/api/photos/${a.photoFile}` : null,
+});
+
 // ---------- http plumbing ----------
 function send(res, code, obj, headers = {}) {
   const body = typeof obj === 'string' || Buffer.isBuffer(obj) ? obj : JSON.stringify(obj);
@@ -236,6 +309,7 @@ async function handle(req, res) {
       if (typeof b.lat !== 'number' || typeof b.lng !== 'number') return err(res, 400, 'Location is required — allow GPS and try again.');
       const dist = haversineFt(b.lat, b.lng, site.lat, site.lng);
       if (dist > site.radiusFt) {
+        logAttempt(emp, site, b, dist); // record + alert before refusing
         return err(res, 403, `Outside the geofence for ${site.name}: you're ${dist.toLocaleString()} ft away (limit ${site.radiusFt} ft). Punch refused.`);
       }
       const punch = addPunch({
@@ -255,9 +329,11 @@ async function handle(req, res) {
   if (p.startsWith('/api/photos/')) {
     const name = path.basename(p);
     const punch = db.punches.find((x) => x.photoFile === name);
-    if (!punch) return err(res, 404, 'No such photo.');
+    const attempt = punch ? null : db.attempts.find((x) => x.photoFile === name);
+    if (!punch && !attempt) return err(res, 404, 'No such photo.');
+    const ownerId = punch ? punch.employeeId : attempt.employeeId;
     const emp = deviceEmployee(req);
-    if (!managerAuthed(req) && !(emp && emp.id === punch.employeeId)) return err(res, 401, 'Not authorized.');
+    if (!managerAuthed(req) && !(emp && emp.id === ownerId)) return err(res, 401, 'Not authorized.');
     const file = path.join(store.photosDir, name);
     if (!fs.existsSync(file)) return err(res, 404, 'Photo file missing.');
     res.writeHead(200, { 'Content-Type': name.endsWith('.png') ? 'image/png' : 'image/jpeg', 'Cache-Control': 'private, max-age=3600' });
@@ -325,6 +401,16 @@ async function handle(req, res) {
       }).filter(Boolean);
       const recent = [...db.punches].sort((a, b) => b.seq - a.seq).slice(0, 60).map(pubPunch);
       return ok(res, { onSite, recent });
+    }
+    // outside-fence attempts + phone alerts (topic is manager-only)
+    if (p === '/api/manager/attempts' && method === 'GET') {
+      const attempts = [...db.attempts].sort((a, b) => b.seq - a.seq).slice(0, 100).map(pubAttempt);
+      return ok(res, { attempts, alertTopic: alertTopic(), ntfyBaseUrl: NTFY_BASE_URL });
+    }
+    if (p === '/api/manager/test-alert' && method === 'POST') {
+      const sent = await postNtfy('Test alert from your Clock In app', 'Clock-in alert: test');
+      if (!sent) return err(res, 502, 'Could not reach the alert service. Check the connection and try again.');
+      return ok(res, { ok: true, topic: alertTopic() });
     }
     if (p === '/api/manager/clock-out' && method === 'POST') {
       const e = db.employees.find((x) => x.id === b.employeeId);

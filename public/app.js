@@ -217,7 +217,7 @@ window.enlarge = enlarge;
 
 async function drawBoard() {
   const body = $('#mgrBody');
-  const [board, emps, sts] = await Promise.all([api('/api/manager/board'), api('/api/manager/employees'), api('/api/manager/sites')]);
+  const [board, emps, sts, alr] = await Promise.all([api('/api/manager/board'), api('/api/manager/employees'), api('/api/manager/sites'), api('/api/manager/attempts')]);
   const empOpts = emps.employees.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('');
   const siteOpts = sts.sites.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
   body.innerHTML = `
@@ -226,6 +226,18 @@ async function drawBoard() {
         ${o.clockInPhotoUrl ? `<img class="thumb" src="${o.clockInPhotoUrl}" onclick="enlarge('${o.clockInPhotoUrl}')">` : '<span class="thumb"></span>'}
         <div><strong>${esc(o.employee.name)}</strong> — ${STATUS_LABEL[o.status]} since ${fmtTime(o.since)}<br><span class="muted">${esc((sts.sites.find((s) => s.id === o.siteId) || {}).name || '')}</span></div>
         <div class="fix"><button class="small" data-clockout="${o.employee.id}">Clock out</button></div></div>`).join('') : '<p class="muted">Nobody is on the clock right now.</p>'}
+    </div>
+    <div class="card"><h3>Outside-fence attempts</h3>
+      ${alr.attempts.length ? alr.attempts.map((a) => `<div class="row">
+        ${a.photoUrl ? `<img class="thumb" src="${a.photoUrl}" onclick="enlarge('${a.photoUrl}')">` : '<span class="thumb muted" title="No photo">🚫</span>'}
+        <div><strong>${esc(a.employeeName)}</strong> — ${esc(a.type.replace('_', ' '))} refused<br>
+        <span class="muted">${fmtDT(a.at)} · ${esc(a.siteName)} · ${a.distanceFt.toLocaleString()} ft away (fence ${a.radiusFt} ft)</span></div></div>`).join('') : '<p class="muted">No outside-fence attempts recorded. When a punch is refused for being outside a geofence, it will show up here.</p>'}
+    </div>
+    <div class="card"><h3>Phone alerts</h3>
+      <p>Get a push on your phone the moment a punch is refused for being outside the geofence.</p>
+      <p>Your private alert topic:<br><strong>${esc(alr.alertTopic)}</strong></p>
+      <p class="muted">To subscribe: 1) Install the free <strong>ntfy</strong> app (App Store or Google Play). 2) Open it and tap <strong>+</strong> (“Subscribe to topic”). 3) Type the topic name above exactly and subscribe. Done — outside-fence attempts will ping this phone. Keep the topic private: anyone who knows it can read the alerts.</p>
+      <div class="row"><button id="testAlert">Send test alert</button><span id="testAlertMsg"></span></div>
     </div>
     <div class="card"><h3>Add a missed punch <span class="pill">MANAGER OVERRIDE — no photo</span></h3>
       <label>Employee</label><select id="mpEmp">${empOpts}</select>
@@ -243,6 +255,12 @@ async function drawBoard() {
         <div class="fix"><button class="small secondary" data-editpunch="${p.id}">Edit</button></div></div>
         <div id="edit-${p.id}"></div>`).join('') || '<p class="muted">No punches yet.</p>'}
     </div>`;
+  $('#testAlert').onclick = async () => {
+    const msg = $('#testAlertMsg');
+    msg.textContent = 'Sending…'; msg.className = '';
+    try { await api('/api/manager/test-alert', { method: 'POST' }); msg.textContent = '✓ Test alert sent — check your phone.'; }
+    catch (e) { msg.textContent = '✗ ' + e.message; msg.className = 'err'; }
+  };
   body.querySelectorAll('[data-clockout]').forEach((b) => { b.onclick = async () => {
     const when = prompt('Clock-out time (leave blank for now). Format: 2026-11-10 17:00', '');
     let ts;

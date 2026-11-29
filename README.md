@@ -66,6 +66,35 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   hours = shift time − lunch; breaks stay paid and are shown separately.
   Day-by-day breakdown, crew totals, and **CSV export** for payroll.
 
+## Outside-fence alerts
+
+When a punch is **refused for being outside a site's geofence**, the
+attempt no longer disappears — it is recorded and the manager is alerted:
+
+- **What gets logged:** employee, site, punch type, time, GPS position,
+  distance from the site vs. the fence radius, and the punch photo (when
+  a valid one was supplied). Only geofence rejections are logged —
+  refusals for other reasons (missing photo, wrong PIN, double
+  clock-in) and successful inside-fence punches create no record.
+  Attempts live in the same database (`attempts` in `db.json`) and show
+  in the Manager view under **Outside-fence attempts**, newest first,
+  with photo thumbnails.
+- **Phone push:** each logged attempt also posts an instant push via
+  [ntfy](https://ntfy.sh) — a free notification service — to a private
+  per-install **topic**. The topic is generated once on first start and
+  kept stable across restarts. The Manager view's **Phone alerts** panel
+  shows the exact topic and has a **Send test alert** button.
+- **Subscribe (one time, on the manager's phone):** install the free
+  **ntfy** app (App Store / Google Play) → tap **+** (“Subscribe to
+  topic”) → type the topic shown in the Phone alerts panel exactly →
+  subscribe. Keep the topic private — anyone who knows it can read the
+  alerts.
+- **Optional overrides (env vars):** `NTFY_TOPIC` pins a topic name of
+  your choosing instead of the generated one; `NTFY_BASE_URL` points at
+  your own ntfy server instead of `https://ntfy.sh`. Alert delivery is
+  fire-and-forget: if the network is down, the punch refusal is
+  unaffected and the attempt is still logged.
+
 ## Deploying (generic host: Render / Fly.io / Railway style)
 
 You need three things from the host: run a Node process, set environment
@@ -136,8 +165,9 @@ Dockerfile           node:20-alpine, VOLUME /app/data
 
 ## Testing
 
-See [TESTING.md](TESTING.md) — 55 automated HTTP-level checks, all passing,
+See [TESTING.md](TESTING.md) — 74 automated HTTP-level checks, all passing,
 including geofence rejection, photo enforcement, the full lunch/break
-sequence, manager clock-out, scheduler validation, and pay-period math
-for a known shift (gross 9.00 / lunch 0.50 / break 0.25 / paid 8.50).
-Re-run any time with `npm test`.
+sequence, manager clock-out, scheduler validation, pay-period math
+for a known shift (gross 9.00 / lunch 0.50 / break 0.25 / paid 8.50),
+and outside-fence attempt logging with ntfy alert delivery (against a
+local stub). Re-run any time with `npm test`.

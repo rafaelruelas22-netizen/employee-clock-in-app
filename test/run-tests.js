@@ -4,11 +4,14 @@
 // then drives it exactly the way phones and the manager browser would.
 const { spawn } = require('child_process');
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 
 const PORT = 18741;
 const BASE = `http://127.0.0.1:${PORT}`;
+const NTFY_PORT = 18742;
+const NTFY_BASE = `http://127.0.0.1:${NTFY_PORT}`;
 const JPEG = '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AvwH/2Q==';
 const INSIDE = { lat: 37.8901, lng: -122.1491 };   // Oakwood Club center
 const OUTSIDE = { lat: 37.7749, lng: -122.4194 };  // San Francisco — miles away
@@ -29,10 +32,25 @@ async function req(pathname, { method = 'GET', body, cookie, device } = {}) {
   return { status: r.status, data, headers: r.headers };
 }
 
+async function waitFor(cond, ms = 3000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { if (cond()) return true; await new Promise((r) => setTimeout(r, 50)); }
+  return cond();
+}
+
 async function main() {
+  // Local ntfy stub: records every POST the app makes to it.
+  const ntfyPosts = [];
+  const ntfyStub = http.createServer((rq, rs) => {
+    let body = '';
+    rq.on('data', (c) => { body += c; });
+    rq.on('end', () => { ntfyPosts.push({ url: rq.url, title: rq.headers.title, body }); rs.writeHead(200, { 'Content-Type': 'application/json' }); rs.end('{}'); });
+  });
+  await new Promise((r) => ntfyStub.listen(NTFY_PORT, r));
+
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clockin-test-'));
   const child = spawn('node', [path.join(__dirname, '..', 'server.js')], {
-    env: { ...process.env, PORT: String(PORT), DATA_DIR: dataDir, MANAGER_PASSWORD: 'test-pass-123', PUBLIC_BASE_URL: BASE, APP_TIMEZONE: 'America/Los_Angeles' },
+    env: { ...process.env, PORT: String(PORT), DATA_DIR: dataDir, MANAGER_PASSWORD: 'test-pass-123', PUBLIC_BASE_URL: BASE, APP_TIMEZONE: 'America/Los_Angeles', NTFY_BASE_URL: NTFY_BASE },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stderr.on('data', (d) => process.stderr.write('[server] ' + d));
@@ -93,6 +111,46 @@ async function main() {
     r = await req('/api/me', { device });
     check('status is off after clock-out', r.data.status === 'off');
     check("today's punches recorded (6)", r.data.todaysPunches.length === 6, 'got ' + r.data.todaysPunches.length);
+
+    console.log('\n— Outside-fence attempts & phone alerts —');
+    // So far in this run: 1 geofence rejection (SF clock-in, with photo),
+    // 1 missing-photo rejection, 1 missing-GPS rejection, and several
+    // successful inside-fence punches. Exactly ONE attempt may exist.
+    r = await req('/api/manager/attempts');
+    check('attempts endpoint requires manager login', r.status === 401);
+    r = await req('/api/manager/attempts', { cookie });
+    const attempts = r.data.attempts || [];
+    check('exactly one attempt logged (geofence only — none for no-photo, no-GPS, or inside punches)', attempts.length === 1, 'got ' + attempts.length);
+    const att = attempts[0] || {};
+    check('attempt names the employee and site', att.employeeName === 'Test Worker' && att.siteName === 'Oakwood Club', JSON.stringify(att));
+    check('attempt records type + distance vs radius', att.type === 'in' && att.radiusFt === 500 && att.distanceFt > 500, JSON.stringify(att));
+    check('attempt kept the supplied photo', !!att.photoUrl);
+    if (att.photoUrl) {
+      const ag = await fetch(BASE + att.photoUrl, { headers: { Cookie: cookie } });
+      check('manager can fetch the attempt photo', ag.status === 200 && (ag.headers.get('content-type') || '').includes('image'));
+    }
+    const topic = r.data.alertTopic;
+    check('manager payload carries a generated alert topic', typeof topic === 'string' && topic.startsWith('clockin-alerts-'), String(topic));
+    check('manager payload carries the ntfy base URL', r.data.ntfyBaseUrl === NTFY_BASE);
+    const cfgText = await (await fetch(BASE + '/api/config')).text();
+    check('alert topic is NOT exposed on the public config endpoint', !cfgText.includes(topic));
+    check('ntfy alert POST arrived for the attempt', await waitFor(() => ntfyPosts.length >= 1), 'posts: ' + ntfyPosts.length);
+    const alertPost = ntfyPosts.find((x) => x.url === '/' + topic);
+    check('alert POST went to /<topic>', !!alertPost, JSON.stringify(ntfyPosts.map((x) => x.url)));
+    check('alert body names employee, site, distance, fence', !!alertPost && alertPost.body.includes('Outside-fence clock-in attempt: Test Worker at Oakwood Club') && /ft away \(fence 500 ft\)/.test(alertPost.body), alertPost && alertPost.body);
+    check('alert Title header is set', !!alertPost && alertPost.title === 'Clock-in alert: outside geofence', alertPost && alertPost.title);
+    r = await req('/api/manager/test-alert', { method: 'POST' });
+    check('test-alert endpoint requires manager login', r.status === 401);
+    const before = ntfyPosts.length;
+    r = await req('/api/manager/test-alert', { method: 'POST', cookie });
+    check('test alert reports success', r.status === 200 && r.data.ok === true, JSON.stringify(r.data));
+    check('test alert POSTed to the topic', await waitFor(() => ntfyPosts.some((x, i) => i >= before && x.url === '/' + topic && x.body === 'Test alert from your Clock In app')));
+    r = await punch({ type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG });
+    check('inside-fence clock-in still succeeds after alerts checks', r.status === 200);
+    r = await req('/api/manager/attempts', { cookie });
+    check('inside-fence punch created NO new attempt', r.data.attempts.length === 1, 'got ' + r.data.attempts.length);
+    r = await req('/api/manager/clock-out', { method: 'POST', cookie, body: { employeeId: emp.id, ts: Date.now() + 60000 } });
+    check('cleanup manager clock-out succeeds', r.status === 200);
 
     console.log('\n— Manager clock-out (forgot to clock out) —');
     r = await punch({ type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG });

@@ -2,9 +2,11 @@
 
 Verified locally on 2026-11-28 (Node v24.22.1) with `npm test`
 (`test/run-tests.js`). The suite spawns the real server on a test port
-(18741) with a throwaway data directory, a test manager password, and
-`PUBLIC_BASE_URL` pointed at itself, then drives it over HTTP the way
-phones and the manager browser would. **55 checks passed, 0 failed.**
+(18741) with a throwaway data directory, a test manager password,
+`PUBLIC_BASE_URL` pointed at itself, and `NTFY_BASE_URL` pointed at a
+local stub server that records the app's alert POSTs, then drives it
+over HTTP the way phones and the manager browser would.
+**74 checks passed, 0 failed** (55 pre-existing + 19 new).
 
 ## What was verified
 
@@ -44,6 +46,21 @@ phones and the manager browser would. **55 checks passed, 0 failed.**
   bug):** clock in → break_start → manager edits the clock-in timestamp
   to *after* the break_start → **break_end still succeeds**, because live
   status is derived from punches in recorded order, not timestamp order.
+- **Outside-fence attempts & phone alerts (new):** the San Francisco
+  clock-in that the geofence refuses creates **exactly one** attempt —
+  the earlier missing-photo and missing-GPS refusals and all
+  inside-fence punches in the same run create **none**. The attempt
+  carries the right employee, site, punch type, a distance greater than
+  the 500 ft fence, the recorded radius, and the supplied photo (which
+  the manager can fetch over HTTP, image content type). The manager
+  attempts endpoint requires login (401 without), returns the generated
+  `clockin-alerts-…` topic and the ntfy base URL, and the topic does
+  **not** appear on the public `/api/config` endpoint. The ntfy stub
+  received exactly one POST to `/<topic>` for the attempt, with the
+  `Title: Clock-in alert: outside geofence` header and a body naming
+  the employee, site, distance, and fence. The **test-alert** endpoint
+  also requires manager login, reports success, and POSTs
+  `Test alert from your Clock In app` to the same topic.
 - **Frontend:** `GET /` and `GET /?tag=<Oakwood Tag ID>` (the tag-tap
   URL) both return the app page (SPA fallback).
 
@@ -62,6 +79,11 @@ phones and the manager browser would. **55 checks passed, 0 failed.**
 - **Any external host** — nothing was deployed, per instructions. Deploy
   behavior (persistent disk, env vars) is documented in the README but
   untested on Render/Fly/Railway.
+- **Real ntfy.sh delivery to a phone** — alert POSTs are verified against
+  a local stub with the exact topic path, headers, and body the real
+  service receives, but no message was sent to ntfy.sh itself and no
+  phone received a push in this environment. Use Manager → Phone alerts
+  → **Send test alert** after subscribing to confirm end-to-end delivery.
 - The built-in JSON store and in-memory manager sessions are sized for
   one crew/one server process; manager sessions reset on server restart
   (log in again — no data is lost).
