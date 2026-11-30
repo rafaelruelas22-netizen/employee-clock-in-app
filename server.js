@@ -78,6 +78,27 @@ function deviceEmployee(req) {
   return db.employees.find((e) => e.active && e.deviceTokens.some((d) => d.hash === hash)) || null;
 }
 
+// Employee PIN-login sessions: a SEPARATE cookie (emp=) from the manager
+// cookie (mgr=), so the two can never collide. A PIN session is an
+// alternative credential for the employee APIs only — it never grants
+// manager access, never creates a device binding, and never touches the
+// employee's personal link token.
+const employeeSessions = new Map(); // token -> {employeeId, expiresAt}
+function sessionEmployee(req) {
+  const cookie = (req.headers.cookie || '').split(';').map((s) => s.trim())
+    .find((s) => s.startsWith('emp='));
+  if (!cookie) return null;
+  const tok = cookie.slice(4);
+  const sess = employeeSessions.get(tok);
+  if (!sess || sess.expiresAt < Date.now()) { employeeSessions.delete(tok); return null; }
+  return db.employees.find((e) => e.active && e.id === sess.employeeId) || null;
+}
+// Employee credential for the employee APIs: device binding OR PIN session.
+const currentEmployee = (req) => deviceEmployee(req) || sessionEmployee(req);
+// PIN login lockout: after 5 consecutive wrong PINs for one employee,
+// PIN login for that employee locks for 5 minutes.
+const pinLoginFails = new Map(); // employeeId -> {count, lockedUntil}
+
 function haversineFt(lat1, lng1, lat2, lng2) {
   const R = 20902231; // earth radius, feet
   const dLat = (lat2 - lat1) * Math.PI / 180;
@@ -325,10 +346,12 @@ function pubWorkOrder(wo, detail = false, lang = 'en') {
     perTechTotals: perTechTotals(wo.id),
     materialsSubtotal: materialsSubtotal(wo.id),
   };
+  out.refPhotoCount = refPhotosFor(wo).length;
   if (detail) {
     out.sessions = sessionsFor(wo.id).map(pubSession);
     out.receipts = receiptsFor(wo.id).map(pubReceipt);
     out.photos = woPhotosFor(wo.id).map(pubWoPhoto);
+    out.refPhotos = refPhotosFor(wo).map(pubRefPhoto);
   }
   return out;
 }
@@ -394,6 +417,46 @@ function removeWoPhoto(photo, actorFields) {
   db.woPhotos = db.woPhotos.filter((x) => x.id !== photo.id);
   const wo = db.workOrders.find((w) => w.id === photo.workOrderId);
   logHistory({ ...actorFields, entityType: 'wo_photo', entityId: snap.id, workOrderId: snap.workOrderId, entityTitle: wo ? wo.title : '', action: 'photo_deleted', snapshot: snap });
+}
+// ----- reference photos (from the client, attached by the manager) -----
+// Stored on the work order itself (wo.refPhotos) so the crew sees what
+// to look for. Visually and structurally distinct from worker job
+// photos (db.woPhotos). Manager-only to add/remove.
+const pubRefPhoto = (rp) => ({
+  id: rp.id, caption: rp.caption || '', addedBy: rp.addedBy || 'Manager',
+  at: rp.at, photoUrl: photoUrl(rp.file),
+});
+function refPhotosFor(wo) { return Array.isArray(wo.refPhotos) ? wo.refPhotos : []; }
+// Adds 1..10 reference photos to a work order and logs ONE
+// ref_photo_added history entry carrying the count. Returns {photos} or {error}.
+function addRefPhotos(wo, actorFields, b) {
+  const list = Array.isArray(b.refPhotos) ? b.refPhotos.slice(0, 10)
+    : Array.isArray(b.photos) ? b.photos.slice(0, 10)
+    : (b.photo ? [b.photo] : []);
+  if (!list.length) return { photos: [] };
+  if (!Array.isArray(wo.refPhotos)) wo.refPhotos = [];
+  const captions = Array.isArray(b.refPhotoCaptions) ? b.refPhotoCaptions : [];
+  const made = [];
+  list.forEach((data, i) => {
+    const rec = {
+      id: store.id(), file: null,
+      caption: String(captions[i] ?? b.caption ?? ''),
+      addedBy: 'Manager', at: Date.now(),
+    };
+    rec.file = savePhotoData('wo-ref-' + rec.id, data);
+    if (rec.file) { wo.refPhotos.push(rec); made.push(rec); }
+  });
+  if (!made.length && list.length) return { error: "Those photos couldn't be read — please retake them." };
+  if (made.length) {
+    logHistory({ ...actorFields, entityType: 'wo_ref_photo', entityId: made[0].id, workOrderId: wo.id, entityTitle: wo.title, action: 'ref_photo_added', changes: { count: { from: null, to: made.length } } });
+  }
+  return { photos: made };
+}
+function removeRefPhoto(wo, refPhoto, actorFields) {
+  const snap = { ...refPhoto };
+  if (refPhoto.file) { try { fs.unlinkSync(path.join(store.photosDir, refPhoto.file)); } catch {} }
+  wo.refPhotos = refPhotosFor(wo).filter((x) => x.id !== refPhoto.id);
+  logHistory({ ...actorFields, entityType: 'wo_ref_photo', entityId: snap.id, workOrderId: wo.id, entityTitle: wo.title, action: 'ref_photo_deleted', snapshot: snap });
 }
 // Shared by the employee and manager receipt routes. Returns {receipt}
 // or {error}. Amount must be a number > 0; the photo is required.
@@ -577,7 +640,18 @@ function buildWorkOrderPdf(wo) {
     add(`${localDateKey(r.date, TIMEZONE).padEnd(12)}${(r.vendor || '').slice(0, 22).padEnd(24)}$${r.amount.toFixed(2).padEnd(10)}${r.noteEn || r.note || ''}`, 'F2', 9.5);
   }
   add(`MATERIALS SUBTOTAL: $${subtotal.toFixed(2)}`, 'F1', 12);
+  add('');
+  add('REFERENCE PHOTOS (FROM CLIENT)', 'F1', 12);
+  add(refPhotosFor(wo).length
+    ? `${refPhotosFor(wo).length} reference photo(s) from the client — see the photo pages at the end.`
+    : 'None attached.');
   const images = [];
+  for (const rp of refPhotosFor(wo)) {
+    if (rp.file && rp.file.endsWith('.jpg')) {
+      const f = path.join(store.photosDir, rp.file);
+      if (fs.existsSync(f)) images.push({ buf: fs.readFileSync(f), caption: `Reference photo (from client)${rp.caption ? ' — ' + rp.caption : ''} (${localDateKey(rp.at, TIMEZONE)})` });
+    }
+  }
   for (const r of receiptsFor(wo.id)) {
     if (r.photoFile && r.photoFile.endsWith('.jpg')) {
       const f = path.join(store.photosDir, r.photoFile);
@@ -617,6 +691,8 @@ function buildWorkOrderXlsx(wo) {
     ['Materials Subtotal ($)', subtotal],
     ['Photos', woPhotosFor(wo.id).length],
     ['Photo Files', woPhotosFor(wo.id).map((p) => p.photoFile).join(', ')],
+    ['Reference Photos', refPhotosFor(wo).length],
+    ['Reference Photo Files', refPhotosFor(wo).map((rp) => rp.file).join(', ')],
   ];
   const timeLog = [['Technician', 'Date', 'Clock In', 'Clock Out', 'Duration (hours)', 'Auto-closed', 'Manager-closed', 'Note']];
   for (const tech of perTechTotals(wo.id)) {
@@ -703,9 +779,44 @@ async function handle(req, res) {
     return ok(res, { employee: { id: emp.id, name: emp.name, role: emp.role || '', hasPin: !!emp.pinHash, lang: emp.lang || 'en' }, deviceToken });
   }
 
-  // ----- employee endpoints (device token) -----
+  // ----- employee PIN login (alongside the personal-link binding) -----
+  // Public name list for the login picker: names + ids ONLY — no PINs,
+  // tokens, or any other employee record fields ever leave through here.
+  if (p === '/api/employees' && method === 'GET') {
+    return ok(res, { employees: db.employees.filter((e) => e.active).map((e) => ({ id: e.id, name: e.name })) });
+  }
+  if (p === '/api/employee/login' && method === 'POST') {
+    const b = await readBody(req);
+    const emp = db.employees.find((e) => e.active && e.id === Number(b.employeeId));
+    if (!emp) return err(res, 401, 'Wrong name or PIN.');
+    if (!emp.pinHash) return err(res, 400, 'No PIN is set for your account yet — your manager must set a PIN first (Manager → Setup → Crew).');
+    const rec = pinLoginFails.get(emp.id) || { count: 0, lockedUntil: 0 };
+    if (rec.lockedUntil > Date.now()) return err(res, 429, 'Too many wrong PIN tries — PIN login is locked for a few minutes. Try again shortly.');
+    if (!checkSecret(b.pin, emp.pinHash)) {
+      rec.count += 1;
+      if (rec.count >= 5) { rec.lockedUntil = Date.now() + 5 * 60000; rec.count = 0; }
+      pinLoginFails.set(emp.id, rec);
+      return err(res, 401, 'Wrong name or PIN.');
+    }
+    pinLoginFails.delete(emp.id);
+    const tok = newToken();
+    employeeSessions.set(tok, { employeeId: emp.id, expiresAt: Date.now() + 12 * 3600000 });
+    return send(res, 200, { employee: pubEmployee(emp) }, { 'Set-Cookie': `emp=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=43200` });
+  }
+  if (p === '/api/employee/logout' && method === 'POST') {
+    const cookie = (req.headers.cookie || '').split(';').map((s) => s.trim())
+      .find((s) => s.startsWith('emp='));
+    if (cookie) employeeSessions.delete(cookie.slice(4));
+    return send(res, 200, { ok: true }, { 'Set-Cookie': 'emp=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0' });
+  }
+  if (p === '/api/employee/session' && method === 'GET') {
+    const emp = sessionEmployee(req);
+    return ok(res, { authed: !!emp, employee: emp ? pubEmployee(emp) : null });
+  }
+
+  // ----- employee endpoints (device token OR PIN-login session) -----
   if (p.startsWith('/api/me') || p === '/api/punch' || p === '/api/sites' || p === '/api/resolve-tag' || p === '/api/reports') {
-    const emp = deviceEmployee(req);
+    const emp = currentEmployee(req);
     if (!emp) return err(res, 401, 'This phone is not linked yet.');
     if (p === '/api/sites') return ok(res, { sites: db.sites.filter((s) => s.active).map(pubSite) });
     if (p === '/api/resolve-tag') {
@@ -1003,15 +1114,19 @@ async function handle(req, res) {
     const receipt = (!punch && !attempt && !report) ? db.receipts.find((x) => x.photoFile === name) : null;
     const woGallery = (!punch && !attempt && !report && !receipt) ? db.woPhotos.find((x) => x.photoFile === name) : null;
     const woPhoto = (!punch && !attempt && !report && !receipt && !woGallery) ? db.workOrders.find((x) => x.completionPhotoFile === name) : null;
-    if (!punch && !attempt && !report && !receipt && !woGallery && !woPhoto) return err(res, 404, 'No such photo.');
+    const woRef = (!punch && !attempt && !report && !receipt && !woGallery && !woPhoto) ? db.workOrders.find((x) => refPhotosFor(x).some((rp) => rp.file === name)) : null;
+    if (!punch && !attempt && !report && !receipt && !woGallery && !woPhoto && !woRef) return err(res, 404, 'No such photo.');
     const ownerId = punch ? punch.employeeId
       : attempt ? attempt.employeeId
       : report ? report.employeeId
       : receipt ? receipt.employeeId
       : woGallery ? woGallery.employeeId
-      : woAssignees(woPhoto)[0];
-    const emp = deviceEmployee(req);
-    if (!managerAuthed(req) && !(emp && emp.id === ownerId)) return err(res, 401, 'Not authorized.');
+      : woPhoto ? woAssignees(woPhoto)[0]
+      : null; // reference photo: authorized per-assignee below, no single owner
+    const emp = currentEmployee(req);
+    const isOwner = !!emp && ownerId != null && emp.id === ownerId;
+    const isRefAssignee = !!emp && !!woRef && isAssigned(woRef, emp.id);
+    if (!managerAuthed(req) && !isOwner && !isRefAssignee) return err(res, 401, 'Not authorized.');
     const file = path.join(store.photosDir, name);
     if (!fs.existsSync(file)) return err(res, 404, 'Photo file missing.');
     res.writeHead(200, { 'Content-Type': name.endsWith('.png') ? 'image/png' : 'image/jpeg', 'Cache-Control': 'private, max-age=3600' });
@@ -1162,8 +1277,18 @@ async function handle(req, res) {
         status: 'open', createdAt: Date.now(),
         completedAt: null, completedBy: null, completionNote: '', completionPhotoFile: null,
       };
+      wo.refPhotos = [];
       db.workOrders.push(wo);
       logHistory({ ...mgrActor, entityType: 'work_order', entityId: wo.id, workOrderId: wo.id, entityTitle: wo.title, action: 'created', changes: { assignedEmployeeIds: { from: null, to: ids }, siteId: { from: null, to: wo.siteId } } });
+      // Client reference photos attached at creation (optional, multiple).
+      if (Array.isArray(b.refPhotos) && b.refPhotos.length) {
+        const added = addRefPhotos(wo, mgrActor, b);
+        if (added.error) { // nothing has been saved to disk yet — roll back cleanly
+          db.workOrders = db.workOrders.filter((w) => w.id !== wo.id);
+          db.history = db.history.filter((h) => h.workOrderId !== wo.id);
+          return err(res, 400, added.error);
+        }
+      }
       store.save();
       await translateWorkOrder(wo); // generate + cache the Spanish version now (failure → translationPending, retried lazily)
       return ok(res, { workOrder: pubWorkOrder(wo, true) });
@@ -1200,6 +1325,26 @@ async function handle(req, res) {
       store.save();
       const wo = db.workOrders.find((w) => w.id === Number(woMgrPhotoDel[1]));
       return ok(res, { ok: true, workOrder: wo ? pubWorkOrder(wo, true) : null });
+    }
+    const woMgrRefPhotos = p.match(/^\/api\/manager\/work-orders\/(\d+)\/ref-photos$/);
+    if (woMgrRefPhotos && method === 'POST') {
+      const wo = db.workOrders.find((w) => w.id === Number(woMgrRefPhotos[1]));
+      if (!wo) return err(res, 404, 'No such work order.');
+      const added = addRefPhotos(wo, mgrActor, b);
+      if (added.error) return err(res, 400, added.error);
+      if (!added.photos.length) return err(res, 400, 'Add at least one photo.');
+      store.save();
+      return ok(res, { photos: added.photos.map(pubRefPhoto), workOrder: pubWorkOrder(wo, true) });
+    }
+    const woMgrRefPhotoDel = p.match(/^\/api\/manager\/work-orders\/(\d+)\/ref-photos\/(\d+)$/);
+    if (woMgrRefPhotoDel && method === 'DELETE') {
+      const wo = db.workOrders.find((w) => w.id === Number(woMgrRefPhotoDel[1]));
+      if (!wo) return err(res, 404, 'No such work order.');
+      const rp = refPhotosFor(wo).find((x) => x.id === Number(woMgrRefPhotoDel[2]));
+      if (!rp) return err(res, 404, 'No such reference photo.');
+      removeRefPhoto(wo, rp, mgrActor);
+      store.save();
+      return ok(res, { ok: true, workOrder: pubWorkOrder(wo, true) });
     }
     const woMgrRcptDel = p.match(/^\/api\/manager\/work-orders\/(\d+)\/receipts\/(\d+)$/);
     if (woMgrRcptDel && method === 'DELETE') {

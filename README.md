@@ -29,7 +29,9 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
    and text them the link. They open it **once** on their own phone — the
    phone is then bound to them permanently (single-use link; the manager
    can issue a **New link** if they change phones, which kills the old one).
-   No employee ever types their name.
+   No employee ever types their name. **Set a PIN** for each employee too:
+   with a PIN they can also log in from any phone via the **Employee** tab
+   (see "Employee PIN login" below).
 2. **Setup → Job sites:** Oakwood Club is already seeded (4000 Mount Diablo
    Blvd, Lafayette — lat 37.8901, **lng −122.1491**, 500 ft fence, Tag ID
    `53:02:59:4D:74:00:01`). Add more sites as needed; use **Use my current
@@ -65,6 +67,34 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
 - **Pay periods** are the **1st–15th** and **16th–end of month**. Paid
   hours = shift time − lunch; breaks stay paid and are shown separately.
   Day-by-day breakdown, crew totals, and **CSV export** for payroll.
+
+## Employee PIN login
+
+The home screen's login area has two tabs: **Manager** and **Employee**.
+The Employee tab is the fallback for a phone that isn't linked (a new
+phone, a borrowed phone): the employee picks their name and enters their
+**PIN** (`POST /api/employee/login`). The PINs are set by the manager in
+**Setup → Crew** (on Add employee, or later via Edit) — they are stored
+hashed and write-only, exactly like punch PINs (in fact it is the same
+PIN the employee already enters when punching, if one is set).
+
+- A successful login sets an **employee session cookie** (`emp=`,
+  separate from the manager's `mgr=` cookie, 12 h) and the employee gets
+  their full employee home — punches, My Work Orders, reports, drafts.
+  All employee APIs accept the session as an alternative credential to
+  the device binding. Photo + geofence rules on punches are enforced
+  exactly as for device-bound phones.
+- Employees with **no PIN set cannot PIN-login** — the app tells them
+  their manager must set a PIN first.
+- Wrong PIN → a generic "Wrong name or PIN." error. After **5
+  consecutive wrong tries**, PIN login for that employee locks for
+  **5 minutes** (even the correct PIN is refused while locked).
+- PIN login does **not** link the phone: it creates no device binding
+  and does not consume or rotate the personal link — the link keeps
+  working exactly as before.
+- An employee session grants **no manager access** (manager endpoints
+  still return 401). The employee home shows a **Log out** button in
+  session mode; logging out kills the session server-side.
 
 ## Outside-fence alerts
 
@@ -104,13 +134,27 @@ The app also runs the maintenance side of the business:
   the manager reads it in Manager → Field reports and marks it
   **reviewed**. Submitting a report fires the same ntfy phone push
   ("New field report").
-- **Work orders (manager):** the manager creates a work order — site,
-  title, description, **one or more assigned technicians** (checkbox
-  list; assignees can be added/removed at any time, history-logged),
-  optional due date, priority (low/normal/high/urgent). Past-due open
-  orders are flagged **OVERDUE** everywhere they appear. Every assigned
-  technician sees the order and can work it; the manager can edit,
-  cancel, or reopen it.
+- **Work orders (manager):** the manager creates a work order in three
+  labelled steps — **Details** (site, title, description, optional due
+  date, priority low/normal/high/urgent) | **Assign to** (every employee
+  listed with checkboxes and a live "N people assigned" count; at least
+  one assignee is required, multiple are fully supported; the same
+  Assign-to editor appears on the edit screen, and assignees can be
+  added/removed at any time, history-logged) | **Reference photos**
+  (photos from the client, attached at creation — see below). Past-due
+  open orders are flagged **OVERDUE** everywhere they appear. Every
+  assigned technician sees the order and can work it; the manager can
+  edit, cancel, or reopen it.
+- **Reference photos (from the client):** when a client sends photos of
+  the problem, the manager attaches them to the work order — at creation
+  (Reference photos step) or later from the work order's Photos tab.
+  Multiple photos are supported. They are stored on the work order
+  (`refPhotos`) and shown to the crew in a clearly labelled
+  **"Reference photos (from client)"** group, visually distinct from the
+  workers' **"Job photos"** group in the same tab — so the techs can see
+  exactly what to look for before they arrive. The manager can add or
+  remove them at any time; additions/removals are history-logged
+  (`ref_photo_added` / `ref_photo_deleted`, with a snapshot on delete).
 - **Explicit completion only:** a work order is *never* completed
   implicitly — not by job clock-out, not by adding receipts, not by
   switching to another job, not by filing a report, and not from the
@@ -143,8 +187,11 @@ The app also runs the maintenance side of the business:
   **Export PDF** and **Export Excel** buttons produce a report with the
   job details, every job-clock session with the **total job hours**,
   the receipts with the **materials subtotal**, the completion note,
-  and the receipt photos embedded in the PDF. The Excel file is a real
-  `.xlsx` with Summary / Time Log / Receipts sheets.
+  and the receipt photos embedded in the PDF. The client's **reference
+  photos** are included too: a labelled "Reference photos (from client)"
+  section in the PDF (photos embedded ahead of the job photos) and a
+  reference-photo count + file list in the Excel Summary. The Excel
+  file is a real `.xlsx` with Summary / Time Log / Receipts sheets.
 - **Drafts autosave:** anything a technician types but doesn't submit —
   a completion note, a half-filled receipt, a report being composed —
   autosaves to the server (about a second after typing, and whenever
@@ -294,7 +341,7 @@ Dockerfile           node:20-alpine, VOLUME /app/data
 
 ## Testing
 
-See [TESTING.md](TESTING.md) — 218 automated HTTP-level checks, all
+See [TESTING.md](TESTING.md) — 252 automated HTTP-level checks, all
 passing, including geofence rejection, photo enforcement, the full
 lunch/break sequence, manager clock-out, scheduler validation,
 pay-period math for a known shift (gross 9.00 / lunch 0.50 / break

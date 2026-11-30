@@ -9,7 +9,7 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**218 checks passed, 0 failed.**
+**252 checks passed, 0 failed.**
 
 ## What was verified
 
@@ -160,6 +160,37 @@ server over HTTP the way phones and the manager browser would.
   with 2 photos attached completes the order for both (5 photos in
   the gallery, `completedBy` naming the finisher), and an unassigned
   employee cannot add photos (404).
+- **Reference photos (new):** a work order created with **2 reference
+  photos** (`refPhotos` in the create call) carries them in the manager
+  payload (`refPhotos` + `refPhotoCount`); the **assignee's payload
+  includes them with photo URLs**, and the assignee can fetch the image
+  over HTTP while an anonymous fetch gets **401**. The PDF export
+  contains the labelled **REFERENCE PHOTOS / FROM CLIENT** section text
+  and embeds both photos (≥2 DCTDecode images); the Excel Summary lists
+  the reference-photo count. The manager adds a third reference photo
+  later and deletes it again (count returns to 2), and history shows
+  **`ref_photo_added`** (with `count.to === 2`) and
+  **`ref_photo_deleted`** with a full snapshot.
+- **Assign-to UI (new):** the served `app.js` is asserted to contain the
+  create form's **Assign to** section markup (tab + live
+  "people assigned" summary), the same Assign-to editor in the WO edit
+  screen, the **Employee login tab** markup, and the Setup → Crew PIN
+  hint text.
+- **Employee PIN login (new):** the public picker endpoint
+  `GET /api/employees` lists active employees with **id + name only**
+  (asserted: no `pinHash`, `linkToken`, `deviceTokens`, or `hasPin` on
+  any row). An employee with **no PIN** gets a 400 saying the manager
+  must set a PIN first; a wrong PIN gets a **generic 401**; the correct
+  PIN returns 200 with an **`emp=` cookie** (not `mgr=`) and **no
+  device token**. The session passes `/api/employee/session`, reads
+  `/api/me` and My Work Orders, and gets **401 on manager endpoints**.
+  Punches under the session still enforce the rules: no photo → 400,
+  outside geofence → 403, inside with photo + PIN → 200, clock-out →
+  200. After another employee PIN-logs in, their **personal link still
+  binds** (login did not consume or rotate it). **Logout** kills the
+  session (subsequent `/api/me` → 401). **Lockout:** 5 wrong PIN tries
+  all return 401, and the 6th attempt — even with the **correct** PIN —
+  returns **429**.
 - **Frontend:** `GET /` and `GET /?tag=<Oakwood Tag ID>` (the tag-tap
   URL) both return the app page (SPA fallback).
 
@@ -190,6 +221,7 @@ server over HTTP the way phones and the manager browser would.
   service receives, but no message was sent to ntfy.sh itself and no
   phone received a push in this environment. Use Manager → Phone alerts
   → **Send test alert** after subscribing to confirm end-to-end delivery.
-- The built-in JSON store and in-memory manager sessions are sized for
-  one crew/one server process; manager sessions reset on server restart
-  (log in again — no data is lost).
+- The built-in JSON store and in-memory sessions (manager + employee
+  PIN-login) are sized for one crew/one server process; sessions and
+  PIN-login lockout counters reset on server restart (log in again —
+  no data is lost).
