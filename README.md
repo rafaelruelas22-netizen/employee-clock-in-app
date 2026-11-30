@@ -105,10 +105,12 @@ The app also runs the maintenance side of the business:
   **reviewed**. Submitting a report fires the same ntfy phone push
   ("New field report").
 - **Work orders (manager):** the manager creates a work order — site,
-  title, description, assigned technician, optional due date, priority
-  (low/normal/high/urgent). Past-due open orders are flagged **OVERDUE**
-  everywhere they appear. The technician can **Start** it, and the
-  manager can edit, reassign, cancel, or reopen it.
+  title, description, **one or more assigned technicians** (checkbox
+  list; assignees can be added/removed at any time, history-logged),
+  optional due date, priority (low/normal/high/urgent). Past-due open
+  orders are flagged **OVERDUE** everywhere they appear. Every assigned
+  technician sees the order and can work it; the manager can edit,
+  cancel, or reopen it.
 - **Explicit completion only:** a work order is *never* completed
   implicitly — not by job clock-out, not by adding receipts, not by
   switching to another job, not by filing a report, and not from the
@@ -126,6 +128,13 @@ The app also runs the maintenance side of the business:
   (marked `autoClosed`). The manager can close a forgotten session at a
   chosen time (marked `managerClosed`) or delete a session. Each work
   order totals its job time — that total is what goes on the invoice.
+- **Photos tab (per work order):** the assigned technicians (and the
+  manager) can attach **multiple photos at any time** — before, during,
+  or after the job — each with an optional caption; the Mark Completed
+  flow can attach several at once. Reports likewise accept multiple
+  photos, shown as a gallery in the manager view. Photo additions are
+  history-logged (`photo_added`, with the count), and work-order photos
+  are embedded in the PDF export and counted in the Excel summary.
 - **Receipts tab (per work order):** photo of the receipt (required),
   amount, vendor, note. The work order shows a running **materials
   subtotal**. The person who added a receipt, or the manager, can
@@ -285,7 +294,7 @@ Dockerfile           node:20-alpine, VOLUME /app/data
 
 ## Testing
 
-See [TESTING.md](TESTING.md) — 198 automated HTTP-level checks, all
+See [TESTING.md](TESTING.md) — 218 automated HTTP-level checks, all
 passing, including geofence rejection, photo enforcement, the full
 lunch/break sequence, manager clock-out, scheduler validation,
 pay-period math for a known shift (gross 9.00 / lunch 0.50 / break

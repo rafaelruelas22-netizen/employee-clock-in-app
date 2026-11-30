@@ -16,8 +16,8 @@ let pendingType = null;
 // ---------------- i18n (employee side only; Manager stays English) ----------------
 let uiLang = localStorage.getItem('uiLang') || 'en';
 const STR = {
-  en: { manager: 'Manager', jobSite: 'Job site', geofenceNote: (n, f) => `Geofence: you must be within ${f} ft of ${n} to punch — punches outside are refused.`, scanNfc: 'Scan NFC tag', yourPin: 'Your PIN', photoNote: "Every punch needs a photo and your phone's location.", todaysPunches: "Today's punches", noneYet: 'None yet today.', schedWeek: 'Your schedule this week', noShifts: 'No shifts scheduled this week.', off: 'Off the clock', working: 'Working', on_lunch: 'On lunch', on_break: 'On break', since: 'since', punchIn: 'Clock In', lunchStart: 'Start Lunch', lunchEnd: 'End Lunch', breakStart: 'Start Break', breakEnd: 'End Break', punchOut: 'Clock Out', work: 'Work', myWorkOrders: 'My Work Orders', fileReport: 'File a Report', myReports: 'My Reports', reportTitle: 'Title', reportDetails: 'Details', reportPhotos: 'Photos', submitReport: 'Submit report', addPhotos: 'Add photos', photosSelected: (n) => `${n} photo(s) selected`, site: 'Site', due: 'Due', overdue: 'OVERDUE', totalTime: 'Total job time', jobIn: 'Job clock in', jobOut: 'Job clock out', start: 'Start work', view: 'Open', markCompleted: 'Mark completed', completionNote: 'Completion note (what was done)', completionPhoto: 'Completion photo (optional)', confirmCompletion: 'Confirm completion', cancel: 'Cancel', details: 'Details', time: 'Time', receipts: 'Receipts', sessions: 'Job clock sessions', noSessions: 'No job clock sessions yet.', amount: 'Amount ($)', vendor: 'Vendor', note: 'Note', addReceipt: 'Add receipt', receiptPhoto: 'Receipt photo', materialsSubtotal: 'Materials subtotal', delete: 'Delete', status: 'Status', priority: 'Priority', description: 'Description', completed: 'Completed', created: 'Created', draftSaved: 'Draft saved ✓', reportSubmitted: 'Report submitted ✓', woCompleted: 'Work order completed ✓', receiptAdded: 'Receipt added ✓', jobClockInOk: 'Job clock started ✓', jobClockOutOk: 'Job clock stopped ✓', started: 'Work started ✓', submitted: 'Submitted', reviewed: 'Reviewed', open: 'Open', inProgress: 'In progress', cancelled: 'Cancelled', onTheJob: 'On the job clock', running: 'running', back: 'Back', photoFor: 'Photo for', checkPhoto: 'check it, then confirm.', retake: 'Retake', confirm: 'Confirm', gettingLocation: 'Getting your location…', noWorkOrders: 'No work orders assigned to you.', noReports: 'No reports yet.', titleRequired: 'Give the report a title.', noteRequired: 'A completion note is required.', amountRequired: 'Enter the receipt amount.', receiptPhotoRequired: 'Take a photo of the receipt.', pickSite: 'Pick the job site first (or tap its NFC tag).', low: 'Low', normal: 'Normal', high: 'High', urgent: 'Urgent', showInEnglish: 'Show in English', showInSpanish: 'Mostrar en español', translationPending: 'translation pending — showing English', autoClosed: 'auto-closed', managerClosed: 'manager-closed', hours: 'hours' },
-  es: { manager: 'Gerente', jobSite: 'Sitio de trabajo', geofenceNote: (n, f) => `Geocerca: debes estar a menos de ${f} pies de ${n} para fichar — los fichajes fuera de la geocerca se rechazan.`, scanNfc: 'Escanear etiqueta NFC', yourPin: 'Tu PIN', photoNote: 'Cada fichaje necesita una foto y la ubicación de tu teléfono.', todaysPunches: 'Fichajes de hoy', noneYet: 'Ninguno hoy todavía.', schedWeek: 'Tu horario esta semana', noShifts: 'Sin turnos programados esta semana.', off: 'Fuera de turno', working: 'Trabajando', on_lunch: 'En almuerzo', on_break: 'En descanso', since: 'desde', punchIn: 'Fichar entrada', lunchStart: 'Iniciar almuerzo', lunchEnd: 'Terminar almuerzo', breakStart: 'Iniciar descanso', breakEnd: 'Terminar descanso', punchOut: 'Fichar salida', work: 'Trabajo', myWorkOrders: 'Mis órdenes de trabajo', fileReport: 'Enviar un informe', myReports: 'Mis informes', reportTitle: 'Título', reportDetails: 'Detalles', reportPhotos: 'Fotos', submitReport: 'Enviar informe', addPhotos: 'Agregar fotos', photosSelected: (n) => `${n} foto(s) seleccionada(s)`, site: 'Sitio', due: 'Vence', overdue: 'VENCIDA', totalTime: 'Tiempo total del trabajo', jobIn: 'Iniciar tiempo del trabajo', jobOut: 'Detener tiempo del trabajo', start: 'Empezar trabajo', view: 'Abrir', markCompleted: 'Marcar completado', completionNote: 'Nota de finalización (qué se hizo)', completionPhoto: 'Foto de finalización (opcional)', confirmCompletion: 'Confirmar finalización', cancel: 'Cancelar', details: 'Detalles', time: 'Tiempo', receipts: 'Recibos', sessions: 'Sesiones de tiempo del trabajo', noSessions: 'Aún no hay sesiones de tiempo.', amount: 'Cantidad ($)', vendor: 'Tienda / proveedor', note: 'Nota', addReceipt: 'Agregar recibo', receiptPhoto: 'Foto del recibo', materialsSubtotal: 'Subtotal de materiales', delete: 'Eliminar', status: 'Estado', priority: 'Prioridad', description: 'Descripción', completed: 'Completado', created: 'Creado', draftSaved: 'Borrador guardado ✓', reportSubmitted: 'Informe enviado ✓', woCompleted: 'Orden de trabajo completada ✓', receiptAdded: 'Recibo agregado ✓', jobClockInOk: 'Tiempo del trabajo iniciado ✓', jobClockOutOk: 'Tiempo del trabajo detenido ✓', started: 'Trabajo iniciado ✓', submitted: 'Enviado', reviewed: 'Revisado', open: 'Abierta', inProgress: 'En curso', cancelled: 'Cancelada', onTheJob: 'En el tiempo del trabajo', running: 'en curso', back: 'Atrás', photoFor: 'Foto para', checkPhoto: 'revísala y luego confirma.', retake: 'Repetir', confirm: 'Confirmar', gettingLocation: 'Obteniendo tu ubicación…', noWorkOrders: 'No tienes órdenes de trabajo asignadas.', noReports: 'Aún no hay informes.', titleRequired: 'Ponle un título al informe.', noteRequired: 'Se requiere una nota de finalización.', amountRequired: 'Ingresa la cantidad del recibo.', receiptPhotoRequired: 'Toma una foto del recibo.', pickSite: 'Primero elige el sitio de trabajo (o toca su etiqueta NFC).', low: 'Baja', normal: 'Normal', high: 'Alta', urgent: 'Urgente', showInEnglish: 'Show in English', showInSpanish: 'Mostrar en español', translationPending: 'traducción pendiente — mostrando inglés', autoClosed: 'cierre automático', managerClosed: 'cerrado por el gerente', hours: 'horas' },
+  en: { manager: 'Manager', jobSite: 'Job site', geofenceNote: (n, f) => `Geofence: you must be within ${f} ft of ${n} to punch — punches outside are refused.`, scanNfc: 'Scan NFC tag', yourPin: 'Your PIN', photoNote: "Every punch needs a photo and your phone's location.", todaysPunches: "Today's punches", noneYet: 'None yet today.', schedWeek: 'Your schedule this week', noShifts: 'No shifts scheduled this week.', off: 'Off the clock', working: 'Working', on_lunch: 'On lunch', on_break: 'On break', since: 'since', punchIn: 'Clock In', lunchStart: 'Start Lunch', lunchEnd: 'End Lunch', breakStart: 'Start Break', breakEnd: 'End Break', punchOut: 'Clock Out', work: 'Work', myWorkOrders: 'My Work Orders', fileReport: 'File a Report', myReports: 'My Reports', reportTitle: 'Title', reportDetails: 'Details', reportPhotos: 'Photos', submitReport: 'Submit report', addPhotos: 'Add photos', photosSelected: (n) => `${n} photo(s) selected`, site: 'Site', due: 'Due', overdue: 'OVERDUE', totalTime: 'Total job time', jobIn: 'Job clock in', jobOut: 'Job clock out', start: 'Start work', view: 'Open', markCompleted: 'Mark completed', completionNote: 'Completion note (what was done)', completionPhoto: 'Completion photo (optional)', confirmCompletion: 'Confirm completion', cancel: 'Cancel', details: 'Details', time: 'Time', receipts: 'Receipts', sessions: 'Job clock sessions', noSessions: 'No job clock sessions yet.', amount: 'Amount ($)', vendor: 'Vendor', note: 'Note', addReceipt: 'Add receipt', receiptPhoto: 'Receipt photo', materialsSubtotal: 'Materials subtotal', delete: 'Delete', status: 'Status', priority: 'Priority', description: 'Description', completed: 'Completed', created: 'Created', draftSaved: 'Draft saved ✓', reportSubmitted: 'Report submitted ✓', woCompleted: 'Work order completed ✓', receiptAdded: 'Receipt added ✓', jobClockInOk: 'Job clock started ✓', jobClockOutOk: 'Job clock stopped ✓', started: 'Work started ✓', submitted: 'Submitted', reviewed: 'Reviewed', open: 'Open', inProgress: 'In progress', cancelled: 'Cancelled', onTheJob: 'On the job clock', running: 'running', back: 'Back', photoFor: 'Photo for', checkPhoto: 'check it, then confirm.', retake: 'Retake', confirm: 'Confirm', gettingLocation: 'Getting your location…', noWorkOrders: 'No work orders assigned to you.', noReports: 'No reports yet.', titleRequired: 'Give the report a title.', noteRequired: 'A completion note is required.', amountRequired: 'Enter the receipt amount.', receiptPhotoRequired: 'Take a photo of the receipt.', pickSite: 'Pick the job site first (or tap its NFC tag).', low: 'Low', normal: 'Normal', high: 'High', urgent: 'Urgent', showInEnglish: 'Show in English', showInSpanish: 'Mostrar en español', translationPending: 'translation pending — showing English', photos: 'Photos', caption: 'Caption', photoRequired: 'Add at least one photo.', crewNote: 'Completing this work order completes it for the whole crew.', autoClosed: 'auto-closed', managerClosed: 'manager-closed', hours: 'hours' },
+  es: { manager: 'Gerente', jobSite: 'Sitio de trabajo', geofenceNote: (n, f) => `Geocerca: debes estar a menos de ${f} pies de ${n} para fichar — los fichajes fuera de la geocerca se rechazan.`, scanNfc: 'Escanear etiqueta NFC', yourPin: 'Tu PIN', photoNote: 'Cada fichaje necesita una foto y la ubicación de tu teléfono.', todaysPunches: 'Fichajes de hoy', noneYet: 'Ninguno hoy todavía.', schedWeek: 'Tu horario esta semana', noShifts: 'Sin turnos programados esta semana.', off: 'Fuera de turno', working: 'Trabajando', on_lunch: 'En almuerzo', on_break: 'En descanso', since: 'desde', punchIn: 'Fichar entrada', lunchStart: 'Iniciar almuerzo', lunchEnd: 'Terminar almuerzo', breakStart: 'Iniciar descanso', breakEnd: 'Terminar descanso', punchOut: 'Fichar salida', work: 'Trabajo', myWorkOrders: 'Mis órdenes de trabajo', fileReport: 'Enviar un informe', myReports: 'Mis informes', reportTitle: 'Título', reportDetails: 'Detalles', reportPhotos: 'Fotos', submitReport: 'Enviar informe', addPhotos: 'Agregar fotos', photosSelected: (n) => `${n} foto(s) seleccionada(s)`, site: 'Sitio', due: 'Vence', overdue: 'VENCIDA', totalTime: 'Tiempo total del trabajo', jobIn: 'Iniciar tiempo del trabajo', jobOut: 'Detener tiempo del trabajo', start: 'Empezar trabajo', view: 'Abrir', markCompleted: 'Marcar completado', completionNote: 'Nota de finalización (qué se hizo)', completionPhoto: 'Foto de finalización (opcional)', confirmCompletion: 'Confirmar finalización', cancel: 'Cancelar', details: 'Detalles', time: 'Tiempo', receipts: 'Recibos', sessions: 'Sesiones de tiempo del trabajo', noSessions: 'Aún no hay sesiones de tiempo.', amount: 'Cantidad ($)', vendor: 'Tienda / proveedor', note: 'Nota', addReceipt: 'Agregar recibo', receiptPhoto: 'Foto del recibo', materialsSubtotal: 'Subtotal de materiales', delete: 'Eliminar', status: 'Estado', priority: 'Prioridad', description: 'Descripción', completed: 'Completado', created: 'Creado', draftSaved: 'Borrador guardado ✓', reportSubmitted: 'Informe enviado ✓', woCompleted: 'Orden de trabajo completada ✓', receiptAdded: 'Recibo agregado ✓', jobClockInOk: 'Tiempo del trabajo iniciado ✓', jobClockOutOk: 'Tiempo del trabajo detenido ✓', started: 'Trabajo iniciado ✓', submitted: 'Enviado', reviewed: 'Revisado', open: 'Abierta', inProgress: 'En curso', cancelled: 'Cancelada', onTheJob: 'En el tiempo del trabajo', running: 'en curso', back: 'Atrás', photoFor: 'Foto para', checkPhoto: 'revísala y luego confirma.', retake: 'Repetir', confirm: 'Confirmar', gettingLocation: 'Obteniendo tu ubicación…', noWorkOrders: 'No tienes órdenes de trabajo asignadas.', noReports: 'Aún no hay informes.', titleRequired: 'Ponle un título al informe.', noteRequired: 'Se requiere una nota de finalización.', amountRequired: 'Ingresa la cantidad del recibo.', receiptPhotoRequired: 'Toma una foto del recibo.', pickSite: 'Primero elige el sitio de trabajo (o toca su etiqueta NFC).', low: 'Baja', normal: 'Normal', high: 'Alta', urgent: 'Urgente', showInEnglish: 'Show in English', showInSpanish: 'Mostrar en español', translationPending: 'traducción pendiente — mostrando inglés', photos: 'Fotos', caption: 'Pie de foto', photoRequired: 'Agrega al menos una foto.', crewNote: 'Completar esta orden la completa para todo el equipo.', autoClosed: 'cierre automático', managerClosed: 'cerrado por el gerente', hours: 'horas' },
 };
 function t(k, ...a) {
   const v = (STR[uiLang] && STR[uiLang][k]) ?? STR.en[k] ?? k;
@@ -364,7 +364,7 @@ async function renderEmpWo(id) {
   flushAllDrafts();
   try {
     const r = await api('/api/me/work-orders/' + id);
-    woView = { wo: r.workOrder, tab: 'details', viewLang: uiLang, completionPhoto: null, receiptPhoto: null };
+    woView = { wo: r.workOrder, tab: 'details', viewLang: uiLang, completionPhotos: [], receiptPhoto: null, pendingPhotos: [] };
   } catch (e) { toast(e.message, 5000); return; }
   drawEmpWo();
   const cd = await fetchDraft(id, 'completion');
@@ -418,6 +418,7 @@ function drawEmpWo() {
         <label>${tt('completionNote')}</label><textarea id="compNote" rows="3"></textarea>
         <label>${tt('completionPhoto')}</label>
         <div class="row"><button class="secondary" id="compPhotoBtn">${tt('addPhotos')}</button><span id="compPhotoName" class="muted"></span></div>
+        <p class="muted">${tt('crewNote')}</p>
         <div class="row"><button id="compConfirm" style="background:var(--ok)">${tt('confirmCompletion')}</button><button class="secondary" id="compCancel">${tt('cancel')}</button></div>
         <p class="muted"><span data-draft-status="${wo.id}:completion"></span></p>
         <p class="err" id="compErr"></p>
@@ -430,6 +431,19 @@ function drawEmpWo() {
         <span class="muted">${s.endAt ? `${s.durationMinutes} min` : `<span class="elapsed-live" data-start="${s.startAt}">${fmtElapsed(Date.now() - s.startAt)}</span>`}${s.autoClosed ? ` · ${tt('autoClosed')}` : ''}${s.managerClosed ? ` · ${tt('managerClosed')}` : ''}${s.note ? ` · ${esc(s.note)}` : ''}</span></div>`).join('') : `<p class="muted">${tt('noSessions')}</p>`}
       <p><strong>${tt('totalTime')}: ${wo.totalHours} ${tt('hours')}</strong></p>
       ${canWork ? (myActiveHere ? `<button class="big" id="woJobOut">${tt('jobOut')}</button>` : `<button class="big" id="woJobIn">${tt('jobIn')}</button>`) : ''}`;
+  } else if (woView.tab === 'photos') {
+    bodyHtml = `
+      ${wo.photos && wo.photos.length ? wo.photos.map((p) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
+        <img class="thumb" src="${p.photoUrl}" onclick="enlarge('${p.photoUrl}')">
+        <div>${p.caption ? esc(p.caption) + '<br>' : ''}<span class="muted">${esc(p.uploaderName)} · ${fmtDT(p.createdAt)}</span></div>
+        ${p.employeeId === me.employee.id ? `<div class="fix"><button class="small danger" data-delphoto="${p.id}">${tt('delete')}</button></div>` : ''}
+      </div>`).join('') : `<p class="muted">—</p>`}
+      ${wo.status !== 'cancelled' ? `<h4>${tt('addPhotos')}</h4>
+      <div class="row"><button class="secondary" id="phAddBtn">${tt('addPhotos')}</button><span id="phCount" class="muted"></span></div>
+      <div id="phThumbs"></div>
+      <label>${tt('caption')}</label><input id="phCaption">
+      <button class="big" id="phSubmit">${tt('addPhotos')}</button>
+      <p class="err" id="phErr"></p>` : ''}`;
   } else {
     bodyHtml = `
       ${wo.receipts && wo.receipts.length ? wo.receipts.map((r) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
@@ -458,7 +472,7 @@ function drawEmpWo() {
       <span class="muted">${esc(wo.siteName)}</span> <span class="pill ${wo.status}">${statusLbl}</span>
       ${pendingNote}
     </div>
-    <div class="tabs">${tabBtn('details', tt('details'))}${tabBtn('time', tt('time'))}${tabBtn('receipts', tt('receipts'))}</div>
+    <div class="tabs">${tabBtn('details', tt('details'))}${tabBtn('time', tt('time'))}${tabBtn('receipts', tt('receipts'))}${tabBtn('photos', tt('photos'))}</div>
     <div class="card">${bodyHtml}</div>`;
   $('#woBack').onclick = () => { flushAllDrafts(); woView = null; renderEmployee(); };
   $('#viewEn').onclick = () => { woView.viewLang = 'en'; drawEmpWo(); }; // temporary, per-view only
@@ -488,8 +502,8 @@ function drawEmpWo() {
   const cpb = $('#compPhotoBtn');
   if (cpb) cpb.onclick = () => {
     const input = document.createElement('input');
-    input.type = 'file'; input.accept = 'image/*'; input.capture = 'environment';
-    input.onchange = async () => { if (input.files[0]) { woView.completionPhoto = await fileToDataUrl(input.files[0]); $('#compPhotoName').textContent = '✓'; } };
+    input.type = 'file'; input.accept = 'image/*'; input.multiple = true;
+    input.onchange = async () => { for (const f of input.files) { if (woView.completionPhotos.length < 10) woView.completionPhotos.push(await fileToDataUrl(f)); } $('#compPhotoName').textContent = woView.completionPhotos.length ? `✓ ${woView.completionPhotos.length}` : ''; };
     input.click();
   };
   const cf = $('#compConfirm');
@@ -497,7 +511,7 @@ function drawEmpWo() {
     const note = $('#compNote').value.trim();
     if (!note) { $('#compErr').textContent = tt('noteRequired'); return; }
     try {
-      await api(`/api/me/work-orders/${wo.id}/complete`, { method: 'POST', body: { note, photo: woView.completionPhoto || undefined, lang: uiLang } });
+      await api(`/api/me/work-orders/${wo.id}/complete`, { method: 'POST', body: { note, photos: woView.completionPhotos.length ? woView.completionPhotos : undefined, lang: uiLang } });
       delete draftPending[draftKey(wo.id, 'completion')];
       toast(tt('woCompleted'));
       woView = null;
@@ -529,6 +543,30 @@ function drawEmpWo() {
   };
   app.querySelectorAll('[data-delrcpt]').forEach((b) => { b.onclick = async () => {
     try { await api(`/api/me/work-orders/${wo.id}/receipts/${b.dataset.delrcpt}`, { method: 'DELETE' }); refreshEmpWo('receipts'); }
+    catch (e) { toast(e.message, 6000); }
+  }; });
+  const pab = $('#phAddBtn');
+  if (pab) pab.onclick = () => {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = 'image/*'; input.multiple = true;
+    input.onchange = async () => {
+      for (const f of input.files) { if (woView.pendingPhotos.length < 10) woView.pendingPhotos.push(await fileToDataUrl(f)); }
+      $('#phCount').textContent = woView.pendingPhotos.length ? `✓ ${woView.pendingPhotos.length}` : '';
+      $('#phThumbs').innerHTML = woView.pendingPhotos.map((p) => `<img class="thumb" src="${p}">`).join('');
+    };
+    input.click();
+  };
+  const psb = $('#phSubmit');
+  if (psb) psb.onclick = async () => {
+    if (!woView.pendingPhotos.length) { $('#phErr').textContent = tt('photoRequired'); return; }
+    try {
+      await api(`/api/me/work-orders/${wo.id}/photos`, { method: 'POST', body: { photos: woView.pendingPhotos, caption: $('#phCaption').value } });
+      woView.pendingPhotos = [];
+      refreshEmpWo('photos');
+    } catch (e) { $('#phErr').textContent = e.message; }
+  };
+  app.querySelectorAll('[data-delphoto]').forEach((b) => { b.onclick = async () => {
+    try { await api(`/api/me/work-orders/${wo.id}/photos/${b.dataset.delphoto}`, { method: 'DELETE' }); refreshEmpWo('photos'); }
     catch (e) { toast(e.message, 6000); }
   }; });
 }
@@ -608,7 +646,7 @@ async function drawBoard() {
       <label>Title</label><input id="woTitle">
       <label>Description</label><textarea id="woDesc" rows="2"></textarea>
       <label>Site</label><select id="woSite">${siteOpts}</select>
-      <label>Assign to</label><select id="woEmp">${empOpts}</select>
+      <label>Assign to (one or more)</label><div id="woEmps">${emps.employees.filter((e) => e.active).map((e) => `<label class="row" style="font-weight:400;color:var(--ink)"><input type="checkbox" class="woEmpChk" value="${e.id}" style="width:auto"> ${esc(e.name)}</label>`).join('')}</div>
       <div class="row"><div><label>Due date (optional)</label><input id="woDue" type="date"></div>
       <div><label>Priority</label><select id="woPrio"><option value="low">Low</option><option value="normal" selected>Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select></div></div>
       <button id="woCreate">Create work order</button> <span class="err" id="woErr"></span>
@@ -647,7 +685,9 @@ async function drawBoard() {
   };
   $('#woCreate').onclick = async () => {
     try {
-      await api('/api/manager/work-orders', { method: 'POST', body: { title: $('#woTitle').value, description: $('#woDesc').value, siteId: Number($('#woSite').value), assignedEmployeeId: Number($('#woEmp').value), dueDate: $('#woDue').value || undefined, priority: $('#woPrio').value } });
+      const empIds = [...body.querySelectorAll('.woEmpChk:checked')].map((c) => Number(c.value));
+      if (!empIds.length) { $('#woErr').textContent = 'Assign at least one employee.'; return; }
+      await api('/api/manager/work-orders', { method: 'POST', body: { title: $('#woTitle').value, description: $('#woDesc').value, siteId: Number($('#woSite').value), assignedEmployeeIds: empIds, dueDate: $('#woDue').value || undefined, priority: $('#woPrio').value } });
       toast('Work order created ✓'); drawBoard();
     } catch (e) { $('#woErr').textContent = e.message; }
   };
@@ -716,7 +756,7 @@ async function renderMgrWo(id, tab) {
       <label>Title</label><input id="mwTitle" value="${esc(wo.titleEn)}">
       <label>Description</label><textarea id="mwDesc" rows="2">${esc(wo.descriptionEn)}</textarea>
       <label>Site</label><select id="mwSite">${sts.sites.map((s) => `<option value="${s.id}" ${s.id === wo.siteId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
-      <label>Assign to</label><select id="mwEmp">${emps.employees.map((e) => `<option value="${e.id}" ${e.id === wo.assignedEmployeeId ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>
+      <label>Assign to (one or more)</label><div>${emps.employees.map((e) => `<label class="row" style="font-weight:400;color:var(--ink)"><input type="checkbox" class="mwEmpChk" value="${e.id}" style="width:auto" ${wo.assignedEmployeeIds.includes(e.id) ? 'checked' : ''}> ${esc(e.name)}</label>`).join('')}</div>
       <div class="row"><div><label>Due date</label><input id="mwDue" type="date" value="${wo.dueDate || ''}"></div>
       <div><label>Priority</label><select id="mwPrio">${['low', 'normal', 'high', 'urgent'].map((pr) => `<option ${pr === wo.priority ? 'selected' : ''}>${pr}</option>`).join('')}</select></div></div>
       <label>Status</label><select id="mwStatus">${['open', 'in_progress', 'cancelled'].map((s2) => `<option value="${s2}" ${s2 === wo.status ? 'selected' : ''}>${s2.replace('_', ' ')}</option>`).join('')}${wo.status === 'completed' ? '<option value="completed" selected>completed</option>' : ''}</select>
@@ -746,6 +786,16 @@ async function renderMgrWo(id, tab) {
       <label>Vendor</label><input id="mwRcVendor">
       <label>Note</label><input id="mwRcNote">
       <button id="mwRcAdd">Add receipt</button> <span class="err" id="mwRcErr"></span>`;
+  } else if (mgrWo.tab === 'photos') {
+    html = `
+      ${wo.photos.length ? wo.photos.map((p) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
+        <img class="thumb" src="${p.photoUrl}" onclick="enlarge('${p.photoUrl}')">
+        <div>${p.caption ? esc(p.caption) + '<br>' : ''}<span class="muted">${esc(p.uploaderName)} · ${fmtDT(p.createdAt)}</span></div>
+        <div class="fix"><button class="small danger" data-delphoto="${p.id}">Delete</button></div></div>`).join('') : '<p class="muted">No photos yet.</p>'}
+      <h4>Add photos</h4>
+      <div class="row"><button class="secondary" id="mwPhBtn">Add photos</button><span id="mwPhName" class="muted"></span></div>
+      <label>Caption (optional)</label><input id="mwPhCaption">
+      <button id="mwPhAdd">Add photos</button> <span class="err" id="mwPhErr"></span>`;
   } else {
     const hist = await api('/api/manager/history?workOrderId=' + wo.id);
     const fmtChange = (ch) => Object.entries(ch || {}).map(([k, v]) => `${k}: ${v.from ?? '—'} → ${v.to ?? '—'}`).join(' · ');
@@ -760,14 +810,16 @@ async function renderMgrWo(id, tab) {
   body.innerHTML = `
     <div class="row"><div class="fix"><button class="secondary small" id="mwBack">← Board</button></div>
     <div><h3 style="margin:4px 0">${esc(wo.titleEn)}</h3><span class="muted">${esc(wo.siteName)} · assigned to ${esc(wo.assigneeName)}</span></div></div>
-    <div class="tabs" style="margin-top:10px">${tabBtn('details', 'Details')}${tabBtn('time', 'Time')}${tabBtn('receipts', 'Receipts')}${tabBtn('history', 'History')}</div>
+    <div class="tabs" style="margin-top:10px">${tabBtn('details', 'Details')}${tabBtn('time', 'Time')}${tabBtn('receipts', 'Receipts')}${tabBtn('photos', 'Photos')}${tabBtn('history', 'History')}</div>
     <div class="card">${html}</div>`;
   $('#mwBack').onclick = () => { mgrWo = null; drawBoard(); };
   body.querySelectorAll('[data-mwotab]').forEach((b) => { b.onclick = () => renderMgrWo(wo.id, b.dataset.mwotab); });
   const save = $('#mwSave');
   if (save) save.onclick = async () => {
     try {
-      await api('/api/manager/work-orders/' + wo.id, { method: 'PUT', body: { title: $('#mwTitle').value, description: $('#mwDesc').value, siteId: Number($('#mwSite').value), assignedEmployeeId: Number($('#mwEmp').value), dueDate: $('#mwDue').value || null, priority: $('#mwPrio').value, status: $('#mwStatus').value } });
+      const empIds = [...body.querySelectorAll('.mwEmpChk:checked')].map((c) => Number(c.value));
+      if (!empIds.length) { $('#mwErr').textContent = 'Assign at least one employee.'; return; }
+      await api('/api/manager/work-orders/' + wo.id, { method: 'PUT', body: { title: $('#mwTitle').value, description: $('#mwDesc').value, siteId: Number($('#mwSite').value), assignedEmployeeIds: empIds, dueDate: $('#mwDue').value || null, priority: $('#mwPrio').value, status: $('#mwStatus').value } });
       toast('Work order updated ✓'); renderMgrWo(wo.id, 'details');
     } catch (e) { $('#mwErr').textContent = e.message; }
   };
@@ -804,6 +856,27 @@ async function renderMgrWo(id, tab) {
     if (!confirm('Delete this receipt? (It stays recoverable in History.)')) return;
     await api(`/api/manager/work-orders/${wo.id}/receipts/${b.dataset.delrcpt}`, { method: 'DELETE' });
     renderMgrWo(wo.id, 'receipts');
+  }; });
+  let mwPhotos = [];
+  const mpb = $('#mwPhBtn');
+  if (mpb) mpb.onclick = () => {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = 'image/*'; input.multiple = true;
+    input.onchange = async () => { for (const f of input.files) { if (mwPhotos.length < 10) mwPhotos.push(await fileToDataUrl(f)); } $('#mwPhName').textContent = mwPhotos.length ? `✓ ${mwPhotos.length}` : ''; };
+    input.click();
+  };
+  const mpa = $('#mwPhAdd');
+  if (mpa) mpa.onclick = async () => {
+    if (!mwPhotos.length) { $('#mwPhErr').textContent = 'Add at least one photo.'; return; }
+    try {
+      await api(`/api/manager/work-orders/${wo.id}/photos`, { method: 'POST', body: { photos: mwPhotos, caption: $('#mwPhCaption').value } });
+      toast('Photos added ✓'); renderMgrWo(wo.id, 'photos');
+    } catch (e) { $('#mwPhErr').textContent = e.message; }
+  };
+  body.querySelectorAll('[data-delphoto]').forEach((b) => { b.onclick = async () => {
+    if (!confirm('Delete this photo? (It stays recoverable in History.)')) return;
+    await api(`/api/manager/work-orders/${wo.id}/photos/${b.dataset.delphoto}`, { method: 'DELETE' });
+    renderMgrWo(wo.id, 'photos');
   }; });
 }
 

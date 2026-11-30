@@ -9,7 +9,7 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**198 checks passed, 0 failed.**
+**218 checks passed, 0 failed.**
 
 ## What was verified
 
@@ -146,6 +146,20 @@ server over HTTP the way phones and the manager browser would.
   report and a work order are **still saved** with the original intact
   and `translationPending: true`; once the stub is back, a manager
   view **lazily retries** and both translations appear.
+- **Multiple photos + multiple assignees:** a report with **3 photos**
+  stores all three and serves every one back to the manager. A work
+  order created with **two assignees** is visible to both; both run
+  job sessions simultaneously (per-person rule); after manager closes
+  (60 and 30 minutes), **per-tech totals read 1.00 h and 0.50 h with a
+  1.50 h grand total**; zero assignees is rejected. One tech attaches
+  2 photos with a caption, the other attaches 1 later (3 total), and
+  history shows `photo_added` with count 2. The Excel Time Log groups
+  sessions by tech with subtotal rows and a GRAND TOTAL row, the
+  Summary lists the photo count, and the PDF shows the subtotals and
+  embeds the work-order photos. Completion **by the second assignee**
+  with 2 photos attached completes the order for both (5 photos in
+  the gallery, `completedBy` naming the finisher), and an unassigned
+  employee cannot add photos (404).
 - **Frontend:** `GET /` and `GET /?tag=<Oakwood Tag ID>` (the tag-tap
   URL) both return the app page (SPA fallback).
 

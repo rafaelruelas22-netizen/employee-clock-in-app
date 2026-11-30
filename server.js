@@ -310,7 +310,8 @@ function pubWorkOrder(wo, detail = false, lang = 'en') {
     description: es ? (wo.descriptionEs || wo.description || '') : (wo.description || ''),
     descriptionEn: wo.description || '', descriptionEs: wo.descriptionEs || null,
     translationPending: !!wo.translationPending,
-    assignedEmployeeId: wo.assignedEmployeeId, assigneeName: empName(wo.assignedEmployeeId),
+    assignedEmployeeId: woAssignees(wo)[0] || null, assignedEmployeeIds: woAssignees(wo),
+    assigneeName: assigneeLabel(wo), assigneeNames: assigneeNames(wo),
     dueDate: wo.dueDate || null, priority: wo.priority, status: wo.status,
     createdAt: wo.createdAt, completedAt: wo.completedAt || null,
     completedBy: wo.completedBy ? empName(wo.completedBy) : null,
@@ -321,16 +322,78 @@ function pubWorkOrder(wo, detail = false, lang = 'en') {
     totalMinutes: totals.totalMinutes, closedMinutes: totals.closedMinutes,
     totalHours: totals.totalHours, hasActiveSession: totals.hasActive,
     activeSessionId: totals.activeSessionId,
+    perTechTotals: perTechTotals(wo.id),
     materialsSubtotal: materialsSubtotal(wo.id),
   };
   if (detail) {
     out.sessions = sessionsFor(wo.id).map(pubSession);
     out.receipts = receiptsFor(wo.id).map(pubReceipt);
+    out.photos = woPhotosFor(wo.id).map(pubWoPhoto);
   }
   return out;
 }
 function activeSessionFor(employeeId) {
   return db.jobSessions.find((s) => s.employeeId === employeeId && !s.endAt) || null;
+}
+// Work orders have 1+ assignees (assignedEmployeeIds). Older records
+// may carry a single assignedEmployeeId — normalize on read.
+function woAssignees(wo) {
+  if (Array.isArray(wo.assignedEmployeeIds) && wo.assignedEmployeeIds.length) return wo.assignedEmployeeIds;
+  return wo.assignedEmployeeId ? [wo.assignedEmployeeId] : [];
+}
+function isAssigned(wo, employeeId) { return woAssignees(wo).includes(employeeId); }
+function assigneeNames(wo) { return woAssignees(wo).map(empName); }
+function assigneeLabel(wo) { return assigneeNames(wo).join(' + '); }
+// Per-tech job-time breakdown for a work order (feeds invoicing).
+function perTechTotals(woId, now = Date.now()) {
+  const byEmp = new Map();
+  for (const s of sessionsFor(woId)) {
+    const ms = Math.max(0, (s.endAt || now) - s.startAt);
+    const cur = byEmp.get(s.employeeId) || { closedMs: 0, totalMs: 0 };
+    cur.totalMs += ms;
+    if (s.endAt) cur.closedMs += ms;
+    byEmp.set(s.employeeId, cur);
+  }
+  return [...byEmp.entries()].map(([employeeId, v]) => ({
+    employeeId, name: empName(employeeId),
+    closedMinutes: Math.round(v.closedMs / 60000),
+    totalMinutes: Math.round(v.totalMs / 60000),
+    totalHours: round2(v.totalMs / 3600000),
+  })).sort((a, b) => a.name.localeCompare(b.name));
+}
+// ----- work order photos (gallery: multiple, attachable any time) -----
+const pubWoPhoto = (p) => ({
+  id: p.id, workOrderId: p.workOrderId, employeeId: p.employeeId,
+  uploaderName: p.byManager ? 'Manager' : empName(p.employeeId),
+  caption: p.caption || '', photoUrl: photoUrl(p.photoFile), createdAt: p.createdAt,
+});
+function woPhotosFor(woId) {
+  return db.woPhotos.filter((p) => p.workOrderId === woId).sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
+}
+// Adds 1..10 photos to a work order and logs ONE photo_added history
+// entry carrying the count. Returns {photos} or {error}.
+function addWoPhotos(wo, uploaderId, byManager, actorFields, b) {
+  const list = Array.isArray(b.photos) ? b.photos.slice(0, 10) : (b.photo ? [b.photo] : []);
+  if (!list.length) return { error: 'Add at least one photo.' };
+  const made = [];
+  for (const data of list) {
+    const rec = {
+      id: store.id(), workOrderId: wo.id, employeeId: uploaderId, byManager: !!byManager,
+      caption: String(b.caption || ''), photoFile: null, createdAt: Date.now(),
+    };
+    rec.photoFile = savePhotoData('wo-photo-' + rec.id, data);
+    if (rec.photoFile) { db.woPhotos.push(rec); made.push(rec); }
+  }
+  if (!made.length) return { error: "Those photos couldn't be read — please retake them." };
+  logHistory({ ...actorFields, entityType: 'wo_photo', entityId: made[0].id, workOrderId: wo.id, entityTitle: wo.title, action: 'photo_added', changes: { count: { from: null, to: made.length } } });
+  return { photos: made };
+}
+function removeWoPhoto(photo, actorFields) {
+  const snap = { ...photo };
+  if (photo.photoFile) { try { fs.unlinkSync(path.join(store.photosDir, photo.photoFile)); } catch {} }
+  db.woPhotos = db.woPhotos.filter((x) => x.id !== photo.id);
+  const wo = db.workOrders.find((w) => w.id === photo.workOrderId);
+  logHistory({ ...actorFields, entityType: 'wo_photo', entityId: snap.id, workOrderId: snap.workOrderId, entityTitle: wo ? wo.title : '', action: 'photo_deleted', snapshot: snap });
 }
 // Shared by the employee and manager receipt routes. Returns {receipt}
 // or {error}. Amount must be a number > 0; the photo is required.
@@ -480,7 +543,7 @@ function buildWorkOrderPdf(wo) {
   add('');
   add(`Site: ${siteName(wo.siteId)}`);
   add(`Status: ${wo.status}    Priority: ${wo.priority}`);
-  add(`Assigned to: ${empName(wo.assignedEmployeeId)}`);
+  add(`Assigned to: ${assigneeLabel(wo)}`);
   add(`Created: ${fmtDateTime(wo.createdAt)}`);
   add(`Due: ${wo.dueDate || '(none)'}`);
   if (wo.completedAt) add(`Completed: ${fmtDateTime(wo.completedAt)} by ${wo.completedBy ? empName(wo.completedBy) : ''}`);
@@ -493,13 +556,17 @@ function buildWorkOrderPdf(wo) {
     for (const line of wrapText(wo.completionNoteEn || wo.completionNote, 88)) add(line);
   }
   add('');
-  add('TIME LOG (job clock)', 'F1', 12);
+  add('TIME LOG (job clock, grouped by technician)', 'F1', 12);
   add(`${'Date'.padEnd(12)}${'In'.padEnd(10)}${'Out'.padEnd(10)}${'Duration'.padEnd(11)}Notes`, 'F2', 9.5);
-  for (const s of sessionsFor(wo.id)) {
-    const dur = s.endAt ? (round2((s.endAt - s.startAt) / 3600000)).toFixed(2) + ' h'
-      : (round2((Date.now() - s.startAt) / 3600000)).toFixed(2) + ' h*';
-    const flags = [s.autoClosed ? 'auto-closed' : '', s.managerClosed ? 'manager-closed' : '', s.note || ''].filter(Boolean).join(' ');
-    add(`${localDateKey(s.startAt, TIMEZONE).padEnd(12)}${fmtClock(s.startAt).padEnd(10)}${(s.endAt ? fmtClock(s.endAt) : 'active').padEnd(10)}${dur.padEnd(11)}${flags}`, 'F2', 9.5);
+  for (const tech of perTechTotals(wo.id)) {
+    add(`${tech.name}:`, 'F1', 10.5);
+    for (const s of sessionsFor(wo.id).filter((x) => x.employeeId === tech.employeeId)) {
+      const dur = s.endAt ? (round2((s.endAt - s.startAt) / 3600000)).toFixed(2) + ' h'
+        : (round2((Date.now() - s.startAt) / 3600000)).toFixed(2) + ' h*';
+      const flags = [s.autoClosed ? 'auto-closed' : '', s.managerClosed ? 'manager-closed' : '', s.note || ''].filter(Boolean).join(' ');
+      add(`${localDateKey(s.startAt, TIMEZONE).padEnd(12)}${fmtClock(s.startAt).padEnd(10)}${(s.endAt ? fmtClock(s.endAt) : 'active').padEnd(10)}${dur.padEnd(11)}${flags}`, 'F2', 9.5);
+    }
+    add(`Subtotal — ${tech.name}: ${tech.totalHours.toFixed(2)} hours`, 'F1', 10.5);
   }
   if (totals.hasActive) add('* includes a session still running, counted up to now', 'F1', 9);
   add(`TOTAL JOB TIME: ${totals.totalHours.toFixed(2)} hours (${totals.totalMinutes} minutes)`, 'F1', 12);
@@ -517,6 +584,12 @@ function buildWorkOrderPdf(wo) {
       if (fs.existsSync(f)) images.push({ buf: fs.readFileSync(f), caption: `Receipt — ${r.vendor || 'materials'} $${r.amount.toFixed(2)} (${localDateKey(r.date, TIMEZONE)})` });
     }
   }
+  for (const p of woPhotosFor(wo.id)) {
+    if (p.photoFile && p.photoFile.endsWith('.jpg')) {
+      const f = path.join(store.photosDir, p.photoFile);
+      if (fs.existsSync(f)) images.push({ buf: fs.readFileSync(f), caption: `Work order photo${p.caption ? ' — ' + p.caption : ''} (${p.byManager ? 'Manager' : empName(p.employeeId)}, ${localDateKey(p.createdAt, TIMEZONE)})` });
+    }
+  }
   if (wo.completionPhotoFile && wo.completionPhotoFile.endsWith('.jpg')) {
     const f = path.join(store.photosDir, wo.completionPhotoFile);
     if (fs.existsSync(f)) images.push({ buf: fs.readFileSync(f), caption: 'Completion photo' });
@@ -532,7 +605,7 @@ function buildWorkOrderXlsx(wo) {
     ['Site', siteName(wo.siteId)],
     ['Status', wo.status],
     ['Priority', wo.priority],
-    ['Assigned To', empName(wo.assignedEmployeeId)],
+    ['Assigned To', assigneeLabel(wo)],
     ['Created', fmtDateTime(wo.createdAt)],
     ['Due Date', wo.dueDate || ''],
     ['Completed', wo.completedAt ? fmtDateTime(wo.completedAt) : ''],
@@ -542,17 +615,22 @@ function buildWorkOrderXlsx(wo) {
     ['Total Job Hours', totals.totalHours],
     ['Total Job Minutes', totals.totalMinutes],
     ['Materials Subtotal ($)', subtotal],
+    ['Photos', woPhotosFor(wo.id).length],
+    ['Photo Files', woPhotosFor(wo.id).map((p) => p.photoFile).join(', ')],
   ];
-  const timeLog = [['Date', 'Clock In', 'Clock Out', 'Duration (hours)', 'Auto-closed', 'Manager-closed', 'Note', 'Employee']];
-  for (const s of sessionsFor(wo.id)) {
-    timeLog.push([
-      localDateKey(s.startAt, TIMEZONE), fmtClock(s.startAt),
-      s.endAt ? fmtClock(s.endAt) : '(still running)',
-      round2(((s.endAt || Date.now()) - s.startAt) / 3600000),
-      s.autoClosed ? 'yes' : '', s.managerClosed ? 'yes' : '', s.note || '', empName(s.employeeId),
-    ]);
+  const timeLog = [['Technician', 'Date', 'Clock In', 'Clock Out', 'Duration (hours)', 'Auto-closed', 'Manager-closed', 'Note']];
+  for (const tech of perTechTotals(wo.id)) {
+    for (const s of sessionsFor(wo.id).filter((x) => x.employeeId === tech.employeeId)) {
+      timeLog.push([
+        tech.name, localDateKey(s.startAt, TIMEZONE), fmtClock(s.startAt),
+        s.endAt ? fmtClock(s.endAt) : '(still running)',
+        round2(((s.endAt || Date.now()) - s.startAt) / 3600000),
+        s.autoClosed ? 'yes' : '', s.managerClosed ? 'yes' : '', s.note || '',
+      ]);
+    }
+    timeLog.push([`Subtotal — ${tech.name}`, '', '', '', tech.totalHours, '', '', '']);
   }
-  timeLog.push(['TOTAL', '', '', totals.totalHours, '', '', totals.hasActive ? 'includes a session still running' : '', '']);
+  timeLog.push(['GRAND TOTAL', '', '', '', totals.totalHours, '', '', totals.hasActive ? 'includes a session still running' : '']);
   const receipts = [['Date', 'Vendor', 'Amount ($)', 'Note', 'Added By']];
   for (const r of receiptsFor(wo.id)) {
     receipts.push([localDateKey(r.date, TIMEZONE), r.vendor || '', r.amount, r.noteEn || r.note || '', r.byManager ? 'Manager' : empName(r.employeeId)]);
@@ -746,7 +824,7 @@ async function handle(req, res) {
       const woId = b.workOrderId ? Number(b.workOrderId) : null;
       if (woId) {
         const wo = db.workOrders.find((w) => w.id === woId);
-        if (!wo || wo.assignedEmployeeId !== emp.id) return err(res, 404, 'No such work order.');
+        if (!wo || !isAssigned(wo, emp.id)) return err(res, 404, 'No such work order.');
       }
       let d = db.drafts.find((x) => x.employeeId === emp.id && x.workOrderId === woId && x.kind === b.kind);
       if (!d) { d = { id: store.id(), employeeId: emp.id, workOrderId: woId, kind: b.kind, fields: {}, updatedAt: 0 }; db.drafts.push(d); }
@@ -764,7 +842,7 @@ async function handle(req, res) {
     }
     // ----- work orders (employee) -----
     if (p === '/api/me/work-orders' && method === 'GET') {
-      const mine = db.workOrders.filter((w) => w.assignedEmployeeId === emp.id)
+      const mine = db.workOrders.filter((w) => isAssigned(w, emp.id))
         .sort((a, b) => b.seq - a.seq).map((w) => pubWorkOrder(w, false, emp.lang));
       return ok(res, { workOrders: mine });
     }
@@ -784,7 +862,7 @@ async function handle(req, res) {
     const myWoNewRcpt = p.match(/^\/api\/me\/work-orders\/(\d+)\/receipts$/);
     if (myWoNewRcpt && method === 'POST') {
       const wo = db.workOrders.find((w) => w.id === Number(myWoNewRcpt[1]));
-      if (!wo || wo.assignedEmployeeId !== emp.id) return err(res, 404, 'No such work order.');
+      if (!wo || !isAssigned(wo, emp.id)) return err(res, 404, 'No such work order.');
       const b = await readBody(req);
       const { receipt, error } = addReceipt(wo, emp.id, b);
       if (error) return err(res, 400, error);
@@ -797,7 +875,7 @@ async function handle(req, res) {
     const myWoAction = p.match(/^\/api\/me\/work-orders\/(\d+)\/(start|complete|job-in|job-out)$/);
     if (myWoAction && method === 'POST') {
       const wo = db.workOrders.find((w) => w.id === Number(myWoAction[1]));
-      if (!wo || wo.assignedEmployeeId !== emp.id) return err(res, 404, 'No such work order.');
+      if (!wo || !isAssigned(wo, emp.id)) return err(res, 404, 'No such work order.');
       const action = myWoAction[2];
       const b = await readBody(req);
       if (action === 'start') {
@@ -858,6 +936,11 @@ async function handle(req, res) {
           photoFile = savePhotoData('wo-' + wo.id, b.photo);
           if (!photoFile) return err(res, 400, "That completion photo couldn't be read — please retake it.");
         }
+        if (Array.isArray(b.photos) && b.photos.length) {
+          // Several completion photos at once → they join the WO gallery.
+          const added = addWoPhotos(wo, emp.id, false, empActor(emp), { photos: b.photos, caption: b.photoCaption || 'Completion photo' });
+          if (added.error) return err(res, 400, added.error);
+        }
         const running = db.jobSessions.find((x) => x.workOrderId === wo.id && x.employeeId === emp.id && !x.endAt);
         if (running) { // completing the job stops its job clock
           running.endAt = Date.now();
@@ -882,10 +965,30 @@ async function handle(req, res) {
         return ok(res, { workOrder: pubWorkOrder(wo, true, emp.lang) });
       }
     }
+    const myWoPhotos = p.match(/^\/api\/me\/work-orders\/(\d+)\/photos$/);
+    if (myWoPhotos && method === 'POST') {
+      const wo = db.workOrders.find((w) => w.id === Number(myWoPhotos[1]));
+      if (!wo || !isAssigned(wo, emp.id)) return err(res, 404, 'No such work order.');
+      const b = await readBody(req);
+      const added = addWoPhotos(wo, emp.id, false, empActor(emp), b);
+      if (added.error) return err(res, 400, added.error);
+      store.save();
+      return ok(res, { photos: added.photos.map(pubWoPhoto), workOrder: pubWorkOrder(wo, true, emp.lang) });
+    }
+    const myWoPhotoDel = p.match(/^\/api\/me\/work-orders\/(\d+)\/photos\/(\d+)$/);
+    if (myWoPhotoDel && method === 'DELETE') {
+      const photo = db.woPhotos.find((x) => x.id === Number(myWoPhotoDel[2]) && x.workOrderId === Number(myWoPhotoDel[1]));
+      if (!photo) return err(res, 404, 'No such photo.');
+      if (photo.employeeId !== emp.id) return err(res, 403, 'You can only delete photos you added.');
+      removeWoPhoto(photo, empActor(emp));
+      store.save();
+      const wo = db.workOrders.find((w) => w.id === Number(myWoPhotoDel[1]));
+      return ok(res, { ok: true, workOrder: wo ? pubWorkOrder(wo, true, emp.lang) : null });
+    }
     const myWoDetail = p.match(/^\/api\/me\/work-orders\/(\d+)$/);
     if (myWoDetail && method === 'GET') {
       const wo = db.workOrders.find((w) => w.id === Number(myWoDetail[1]));
-      if (!wo || wo.assignedEmployeeId !== emp.id) return err(res, 404, 'No such work order.');
+      if (!wo || !isAssigned(wo, emp.id)) return err(res, 404, 'No such work order.');
       return ok(res, { workOrder: pubWorkOrder(wo, true, emp.lang) });
     }
     return err(res, 404, 'Not found.');
@@ -898,13 +1001,15 @@ async function handle(req, res) {
     const attempt = punch ? null : db.attempts.find((x) => x.photoFile === name);
     const report = (!punch && !attempt) ? db.reports.find((x) => (x.photoFiles || []).includes(name)) : null;
     const receipt = (!punch && !attempt && !report) ? db.receipts.find((x) => x.photoFile === name) : null;
-    const woPhoto = (!punch && !attempt && !report && !receipt) ? db.workOrders.find((x) => x.completionPhotoFile === name) : null;
-    if (!punch && !attempt && !report && !receipt && !woPhoto) return err(res, 404, 'No such photo.');
+    const woGallery = (!punch && !attempt && !report && !receipt) ? db.woPhotos.find((x) => x.photoFile === name) : null;
+    const woPhoto = (!punch && !attempt && !report && !receipt && !woGallery) ? db.workOrders.find((x) => x.completionPhotoFile === name) : null;
+    if (!punch && !attempt && !report && !receipt && !woGallery && !woPhoto) return err(res, 404, 'No such photo.');
     const ownerId = punch ? punch.employeeId
       : attempt ? attempt.employeeId
       : report ? report.employeeId
       : receipt ? receipt.employeeId
-      : woPhoto.assignedEmployeeId;
+      : woGallery ? woGallery.employeeId
+      : woAssignees(woPhoto)[0];
     const emp = deviceEmployee(req);
     if (!managerAuthed(req) && !(emp && emp.id === ownerId)) return err(res, 401, 'Not authorized.');
     const file = path.join(store.photosDir, name);
@@ -920,7 +1025,7 @@ async function handle(req, res) {
     const now = Date.now();
     const brief = (w) => ({
       id: w.id, title: w.title, siteName: siteName(w.siteId),
-      assigneeName: empName(w.assignedEmployeeId), dueDate: w.dueDate || null,
+      assigneeName: assigneeLabel(w), dueDate: w.dueDate || null,
       priority: w.priority, overdue: isOverdue(w),
     });
     return ok(res, {
@@ -932,7 +1037,7 @@ async function handle(req, res) {
         open: db.workOrders.filter((w) => w.status === 'open').map(brief),
         inProgress: db.workOrders.filter((w) => w.status === 'in_progress').map(brief),
         completedLast24h: db.workOrders.filter((w) => w.status === 'completed' && w.completedAt && w.completedAt >= now - 86400000)
-          .map((w) => ({ id: w.id, title: w.title, assigneeName: empName(w.assignedEmployeeId), completedAt: w.completedAt })),
+          .map((w) => ({ id: w.id, title: w.title, assigneeName: assigneeLabel(w), completedAt: w.completedAt })),
       },
       activeJobSessions: db.jobSessions.filter((s) => !s.endAt).map((s) => ({
         workOrderTitle: (db.workOrders.find((w) => w.id === s.workOrderId) || {}).title || '(removed)',
@@ -1045,18 +1150,20 @@ async function handle(req, res) {
       if (!b.title || !String(b.title).trim()) return err(res, 400, 'Give the work order a title.');
       const site = db.sites.find((s) => s.id === Number(b.siteId));
       if (!site) return err(res, 400, 'Pick a job site.');
-      const asg = db.employees.find((e) => e.id === Number(b.assignedEmployeeId));
-      if (!asg) return err(res, 400, 'Pick who this is assigned to.');
+      const idsRaw = Array.isArray(b.assignedEmployeeIds) ? b.assignedEmployeeIds : (b.assignedEmployeeId ? [b.assignedEmployeeId] : []);
+      const ids = [...new Set(idsRaw.map(Number).filter((n) => Number.isFinite(n)))];
+      if (!ids.length) return err(res, 400, 'Assign at least one employee.');
+      if (ids.some((id) => !db.employees.find((e) => e.id === id))) return err(res, 400, 'One of the assignees does not exist.');
       const wo = {
         id: store.id(), seq: store.nextSeq(), siteId: site.id, title: String(b.title).trim(),
-        description: String(b.description || ''), assignedEmployeeId: asg.id,
+        description: String(b.description || ''), assignedEmployeeIds: ids,
         dueDate: b.dueDate ? String(b.dueDate) : null,
         priority: ['low', 'normal', 'high', 'urgent'].includes(b.priority) ? b.priority : 'normal',
         status: 'open', createdAt: Date.now(),
         completedAt: null, completedBy: null, completionNote: '', completionPhotoFile: null,
       };
       db.workOrders.push(wo);
-      logHistory({ ...mgrActor, entityType: 'work_order', entityId: wo.id, workOrderId: wo.id, entityTitle: wo.title, action: 'created', changes: { assignedEmployeeId: { from: null, to: wo.assignedEmployeeId }, siteId: { from: null, to: wo.siteId } } });
+      logHistory({ ...mgrActor, entityType: 'work_order', entityId: wo.id, workOrderId: wo.id, entityTitle: wo.title, action: 'created', changes: { assignedEmployeeIds: { from: null, to: ids }, siteId: { from: null, to: wo.siteId } } });
       store.save();
       await translateWorkOrder(wo); // generate + cache the Spanish version now (failure → translationPending, retried lazily)
       return ok(res, { workOrder: pubWorkOrder(wo, true) });
@@ -1075,6 +1182,24 @@ async function handle(req, res) {
         'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'Content-Disposition': `attachment; filename="work-order-${wo.id}.xlsx"`,
       });
+    }
+    const woMgrPhotos = p.match(/^\/api\/manager\/work-orders\/(\d+)\/photos$/);
+    if (woMgrPhotos && method === 'POST') {
+      const wo = db.workOrders.find((w) => w.id === Number(woMgrPhotos[1]));
+      if (!wo) return err(res, 404, 'No such work order.');
+      const added = addWoPhotos(wo, null, true, mgrActor, b);
+      if (added.error) return err(res, 400, added.error);
+      store.save();
+      return ok(res, { photos: added.photos.map(pubWoPhoto), workOrder: pubWorkOrder(wo, true) });
+    }
+    const woMgrPhotoDel = p.match(/^\/api\/manager\/work-orders\/(\d+)\/photos\/(\d+)$/);
+    if (woMgrPhotoDel && method === 'DELETE') {
+      const photo = db.woPhotos.find((x) => x.id === Number(woMgrPhotoDel[2]) && x.workOrderId === Number(woMgrPhotoDel[1]));
+      if (!photo) return err(res, 404, 'No such photo.');
+      removeWoPhoto(photo, mgrActor);
+      store.save();
+      const wo = db.workOrders.find((w) => w.id === Number(woMgrPhotoDel[1]));
+      return ok(res, { ok: true, workOrder: wo ? pubWorkOrder(wo, true) : null });
     }
     const woMgrRcptDel = p.match(/^\/api\/manager\/work-orders\/(\d+)\/receipts\/(\d+)$/);
     if (woMgrRcptDel && method === 'DELETE') {
@@ -1142,9 +1267,11 @@ async function handle(req, res) {
       // completed action. The manager edit path refuses it outright.
       if (b.status === 'completed') return err(res, 400, 'Only the assigned employee can complete a work order, using the Mark completed button on it.');
       if (b.status !== undefined && !['open', 'in_progress', 'cancelled'].includes(b.status)) return err(res, 400, 'Bad status.');
+      wo.assignedEmployeeIds = woAssignees(wo); // normalize legacy single-assignee records
+      delete wo.assignedEmployeeId;
       const before = {
         title: wo.title, description: wo.description, siteId: wo.siteId,
-        assignedEmployeeId: wo.assignedEmployeeId, dueDate: wo.dueDate,
+        assignedEmployeeIds: [...wo.assignedEmployeeIds], dueDate: wo.dueDate,
         priority: wo.priority, status: wo.status,
       };
       if (b.title !== undefined && String(b.title).trim()) wo.title = String(b.title).trim();
@@ -1154,10 +1281,12 @@ async function handle(req, res) {
         if (!s) return err(res, 400, 'No such site.');
         wo.siteId = s.id;
       }
-      if (b.assignedEmployeeId !== undefined) {
-        const e2 = db.employees.find((x) => x.id === Number(b.assignedEmployeeId));
-        if (!e2) return err(res, 400, 'No such employee.');
-        wo.assignedEmployeeId = e2.id;
+      if (b.assignedEmployeeIds !== undefined || b.assignedEmployeeId !== undefined) {
+        const idsRaw = Array.isArray(b.assignedEmployeeIds) ? b.assignedEmployeeIds : [b.assignedEmployeeId];
+        const ids = [...new Set(idsRaw.map(Number).filter((n) => Number.isFinite(n)))];
+        if (!ids.length) return err(res, 400, 'Assign at least one employee.');
+        if (ids.some((id) => !db.employees.find((e) => e.id === id))) return err(res, 400, 'One of the assignees does not exist.');
+        wo.assignedEmployeeIds = ids;
       }
       if (b.dueDate !== undefined) wo.dueDate = b.dueDate ? String(b.dueDate) : null;
       if (b.priority !== undefined && ['low', 'normal', 'high', 'urgent'].includes(b.priority)) wo.priority = b.priority;
@@ -1175,7 +1304,9 @@ async function handle(req, res) {
       }
       const changes = {};
       for (const k of Object.keys(before)) {
-        if (before[k] !== wo[k]) changes[k] = { from: before[k], to: wo[k] };
+        const bv = before[k], av = wo[k];
+        const same = Array.isArray(bv) ? JSON.stringify(bv) === JSON.stringify(av) : bv === av;
+        if (!same) changes[k] = { from: bv, to: av };
       }
       if (Object.keys(changes).length) {
         logHistory({
