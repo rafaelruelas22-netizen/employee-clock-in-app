@@ -1,12 +1,15 @@
 # Testing — actual results
 
-Verified locally on 2026-11-28 (Node v24.22.1) with `npm test`
+Verified locally on 2026-11-30 (Node v24.22.1) with `npm test`
 (`test/run-tests.js`). The suite spawns the real server on a test port
 (18741) with a throwaway data directory, a test manager password,
-`PUBLIC_BASE_URL` pointed at itself, and `NTFY_BASE_URL` pointed at a
-local stub server that records the app's alert POSTs, then drives it
-over HTTP the way phones and the manager browser would.
-**74 checks passed, 0 failed** (55 pre-existing + 19 new).
+`PUBLIC_BASE_URL` pointed at itself, `NTFY_BASE_URL` pointed at a
+local stub server that records the app's alert POSTs, and
+`TRANSLATE_BASE_URL` pointed at a local stub that returns deterministic
+pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
+demand — **tests never touch the real network**. It then drives the
+server over HTTP the way phones and the manager browser would.
+**198 checks passed, 0 failed.**
 
 ## What was verified
 
@@ -61,6 +64,88 @@ over HTTP the way phones and the manager browser would.
   the employee, site, distance, and fence. The **test-alert** endpoint
   also requires manager login, reports success, and POSTs
   `Test alert from your Clock In app` to the same topic.
+- **Field reports:** an employee creates a report with a photo
+  (status `submitted`); unknown site and missing title are rejected;
+  the ntfy stub receives a **"New field report"** push naming the
+  employee and title; the employee sees their own report; the manager
+  list shows it with an unreviewed count; the manager can fetch the
+  report photo; marking it **reviewed** stamps `reviewedAt`.
+- **Monitor feed:** `GET /api/monitor/summary` returns **401** without
+  a key and with a wrong key; the manager-only
+  `GET /api/manager/monitor` returns a generated `monitor-<24 hex>`
+  key; with the key (header or `?key=`) the summary lists the
+  unreviewed report, and after review it no longer does; the key is
+  asserted **absent** from the employee `/api/me` payload, the
+  employee sites payload, and the public `/api/config`.
+- **Work orders:** manager create resolves the assignee and defaults
+  priority to normal; a past-due open order is flagged **overdue**;
+  title-less create is rejected; only the assigned employee can open
+  the order (another employee gets 404); Start moves it to
+  `in_progress`. Manager edit (priority + due date), reassign, cancel,
+  and reopen all verified.
+- **Job clock:** clock-in works from **San Francisco coordinates**
+  (outside the geofence — travel time counts) and records the GPS;
+  `/api/me` shows the active session; clocking in on a second work
+  order **auto-closes** the first session (marked, with an end time);
+  clock-out ends a session and a second clock-out is refused; a
+  manager close at/before the start is rejected, a close at +90
+  minutes succeeds marked `managerClosed`, and the totals read
+  **90 closed minutes / 1.50 total hours**; the manager can delete a
+  session; clock-in on a completed order is refused.
+- **Receipts:** employee adds a receipt (photo + $25.50) and the
+  subtotal follows; amounts of 0, negative, and non-numeric are
+  rejected, as is a missing photo; a manager-added receipt is
+  attributed to "Manager" and brings the subtotal to $35.50; an
+  employee cannot delete someone else's receipt (403); the manager
+  can, and the subtotal drops back.
+- **Completion + exports:** completion without a note is rejected;
+  completion with note + photo succeeds, clears the overdue flag, and
+  fires the **"Work order completed"** ntfy push. The **PDF** export
+  requires manager login (401 without), starts with `%PDF`, and its
+  text contains `TOTAL JOB TIME: 1.50 hours` and
+  `MATERIALS SUBTOTAL: $35.50`, with receipt photos embedded as
+  DCTDecode images; it was also rendered and text-extracted with
+  pdfinfo/pdftotext outside the suite. The **Excel** export is a real
+  `.xlsx`: the suite unzips it, parses the sheet XML, and asserts the
+  Summary carries total hours 1.5 and subtotal 35.5, the Time Log has
+  the TOTAL row, and Receipts lists the vendor + SUBTOTAL row; outside
+  the suite it was additionally opened with **openpyxl** and all three
+  sheets read back with correct values.
+- **Explicit completion only:** after job clock-out, after adding a
+  receipt, and after switching to another work order, the first order
+  is verified still `in_progress`; a manager edit attempting
+  `status: completed` is rejected with 400 and the status is unchanged.
+  Only the employee's completion action completes it.
+- **Drafts:** completion, receipt, and report drafts save via
+  `PUT /api/me/drafts` and fetch back **intact**; a bad kind is
+  rejected and a draft for someone else's work order is 404; saving a
+  draft does **not** change the work order's status and writes **no**
+  history entries (count compared before/after); submitting the
+  receipt, the report, and the completion each **clears** the matching
+  draft.
+- **History / audit log:** 401 with no auth and **401 for an employee
+  device token**; the per-work-order timeline contains created,
+  session started/ended, receipt added, and completed entries; the
+  deleted session's entry carries a **full snapshot** (matching id),
+  as does the deleted receipt's (amount + vendor); an edit entry
+  records **priority from `normal` to `urgent`**; text search finds
+  entries by changed value ("Ace Hardware") and by actor name, returns
+  empty for no match, and the `since` filter excludes older entries;
+  `POST`/`DELETE` on the history endpoint return 404 (append-only).
+- **Spanish:** the language preference persists on the employee record
+  (`PUT /api/me/lang`, unsupported language rejected). A work order's
+  Spanish title/description are **generated once on create and stored**
+  (`ES(…)` from the stub); an ES employee sees the Spanish, an EN
+  employee the original, and the payload carries **both** languages
+  (the per-view toggle data). Repeat views make **zero** new
+  translation calls (cache verified by counting stub hits), and
+  viewing mutates nothing and never changes the saved preference. A
+  Spanish report keeps its original and stores the English
+  (`EN(…)` body/title) for the manager; same for a Spanish completion
+  note and receipt note. With the translation stub **down**, a Spanish
+  report and a work order are **still saved** with the original intact
+  and `translationPending: true`; once the stub is back, a manager
+  view **lazily retries** and both translations appear.
 - **Frontend:** `GET /` and `GET /?tag=<Oakwood Tag ID>` (the tag-tap
   URL) both return the app page (SPA fallback).
 
@@ -76,9 +161,16 @@ over HTTP the way phones and the manager browser would.
   tag in NFC Tools and tap-tested on site.
 - **Real GPS** on a device — geofence math is tested with real
   coordinates (site center vs. San Francisco), not a live phone fix.
-- **Any external host** — nothing was deployed, per instructions. Deploy
-  behavior (persistent disk, env vars) is documented in the README but
-  untested on Render/Fly/Railway.
+- **The real translation service** — translation is verified only
+  against a local stub speaking the Google gtx response format. The
+  live free endpoint (and the MyMemory fallback) was not called from
+  the test environment; if it is unreachable in production, the app
+  degrades exactly as tested for the "down" case: originals saved,
+  `translationPending` set, lazy retry on manager views.
+- **The generated .xlsx in Microsoft Excel itself** — the file was
+  fully parsed by the suite's own unzip/XML checks and by **openpyxl**
+  (all three sheets, correct values), but not opened in the Excel
+  desktop app.
 - **Real ntfy.sh delivery to a phone** — alert POSTs are verified against
   a local stub with the exact topic path, headers, and body the real
   service receives, but no message was sent to ntfy.sh itself and no

@@ -7,11 +7,33 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
+const zlib = require('zlib');
+
+// Minimal unzip for validating the generated .xlsx in tests: walks the
+// local file headers and inflates each entry.
+function unzip(buf) {
+  const out = {};
+  let i = 0;
+  while (i + 30 <= buf.length && buf.readUInt32LE(i) === 0x04034b50) {
+    const method = buf.readUInt16LE(i + 8);
+    const compSize = buf.readUInt32LE(i + 18);
+    const nameLen = buf.readUInt16LE(i + 26);
+    const extraLen = buf.readUInt16LE(i + 28);
+    const name = buf.slice(i + 30, i + 30 + nameLen).toString();
+    const dataStart = i + 30 + nameLen + extraLen;
+    const comp = buf.slice(dataStart, dataStart + compSize);
+    out[name] = (method === 8 ? zlib.inflateRawSync(comp) : comp).toString('utf8');
+    i = dataStart + compSize;
+  }
+  return out;
+}
 
 const PORT = 18741;
 const BASE = `http://127.0.0.1:${PORT}`;
 const NTFY_PORT = 18742;
 const NTFY_BASE = `http://127.0.0.1:${NTFY_PORT}`;
+const TRANSLATE_PORT = 18743;
+const TRANSLATE_BASE = `http://127.0.0.1:${TRANSLATE_PORT}`;
 const JPEG = '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AvwH/2Q==';
 const INSIDE = { lat: 37.8901, lng: -122.1491 };   // Oakwood Club center
 const OUTSIDE = { lat: 37.7749, lng: -122.4194 };  // San Francisco — miles away
@@ -48,9 +70,25 @@ async function main() {
   });
   await new Promise((r) => ntfyStub.listen(NTFY_PORT, r));
 
+  // Local translation stub: mimics the Google gtx response shape and
+  // returns deterministic pseudo-translations, EN(x) / ES(x). Tests can
+  // take it "down" to prove graceful failure. No real network is used.
+  const translateHits = [];
+  let translateDown = false;
+  const translateStub = http.createServer((rq, rs) => {
+    const u = new URL(rq.url, 'http://x');
+    const q = u.searchParams.get('q') || '';
+    translateHits.push({ sl: u.searchParams.get('sl'), tl: u.searchParams.get('tl'), q });
+    if (translateDown) { rs.writeHead(500); rs.end('down'); return; }
+    const out = u.searchParams.get('sl') === 'es' ? `EN(${q})` : `ES(${q})`;
+    rs.writeHead(200, { 'Content-Type': 'application/json' });
+    rs.end(JSON.stringify([[[out, q, null, null, 1]], null, u.searchParams.get('sl') || 'en']));
+  });
+  await new Promise((r) => translateStub.listen(TRANSLATE_PORT, r));
+
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clockin-test-'));
   const child = spawn('node', [path.join(__dirname, '..', 'server.js')], {
-    env: { ...process.env, PORT: String(PORT), DATA_DIR: dataDir, MANAGER_PASSWORD: 'test-pass-123', PUBLIC_BASE_URL: BASE, APP_TIMEZONE: 'America/Los_Angeles', NTFY_BASE_URL: NTFY_BASE },
+    env: { ...process.env, PORT: String(PORT), DATA_DIR: dataDir, MANAGER_PASSWORD: 'test-pass-123', PUBLIC_BASE_URL: BASE, APP_TIMEZONE: 'America/Los_Angeles', NTFY_BASE_URL: NTFY_BASE, TRANSLATE_BASE_URL: TRANSLATE_BASE },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stderr.on('data', (d) => process.stderr.write('[server] ' + d));
@@ -248,6 +286,309 @@ async function main() {
     check('break_end still succeeds (recorded-order status)', r.status === 200, JSON.stringify(r.data));
     r = await req('/api/manager/clock-out', { method: 'POST', cookie, body: { employeeId: ordEmp.id, ts: Date.now() + 7200000 } });
     check('order-test manager clock-out succeeds', r.status === 200);
+
+    console.log('\n— Field reports —');
+    r = await req('/api/manager/employees', { method: 'POST', cookie, body: { name: 'Tech Worker', role: 'Technician' } });
+    const tech = r.data.employee;
+    r = await req(`/api/manager/employees/${tech.id}/link`, { cookie });
+    r = await req('/api/bind', { method: 'POST', body: { token: new URL(r.data.link).searchParams.get('me') } });
+    const techDevice = r.data.deviceToken;
+    check('tech employee created + bound', !!techDevice);
+    const ntfyBeforeReports = ntfyPosts.length;
+    r = await req('/api/reports', { method: 'POST', device: techDevice, body: { siteId: oakwood.id, title: 'Gate lock broken', body: 'Front gate padlock cut.', photos: [JPEG] } });
+    const report = r.data.report;
+    check('employee creates a field report with a photo (status submitted)', r.status === 200 && report.status === 'submitted' && report.photoUrls.length === 1, JSON.stringify(r.data));
+    r = await req('/api/reports', { method: 'POST', device: techDevice, body: { siteId: 99999, title: 'x' } });
+    check('report with unknown site rejected', r.status === 400);
+    r = await req('/api/reports', { method: 'POST', device: techDevice, body: { siteId: oakwood.id, title: '   ' } });
+    check('report without a title rejected', r.status === 400);
+    check('ntfy "New field report" push fired (employee + title in body)', await waitFor(() => ntfyPosts.slice(ntfyBeforeReports).some((x) => x.title === 'New field report' && x.body.includes('Tech Worker') && x.body.includes('Gate lock broken'))), JSON.stringify(ntfyPosts.slice(ntfyBeforeReports)));
+    r = await req('/api/me/reports', { device: techDevice });
+    check('employee sees own report as submitted', r.data.reports.some((x) => x.id === report.id && x.status === 'submitted'));
+    r = await req('/api/manager/reports', { cookie });
+    check('manager report list shows it + unreviewed count ≥ 1', r.data.unreviewedCount >= 1 && r.data.reports.some((x) => x.id === report.id));
+    if (report.photoUrls && report.photoUrls[0]) {
+      const pg = await fetch(BASE + report.photoUrls[0], { headers: { Cookie: cookie } });
+      check('manager can fetch the report photo', pg.status === 200 && (pg.headers.get('content-type') || '').includes('image'));
+    }
+
+    console.log('\n— Monitor feed —');
+    r = await req('/api/monitor/summary');
+    check('monitor summary without key → 401', r.status === 401);
+    r = await req('/api/monitor/summary?key=wrong-key');
+    check('monitor summary with wrong key → 401', r.status === 401);
+    r = await req('/api/manager/monitor');
+    check('monitor key endpoint requires manager login', r.status === 401);
+    r = await req('/api/manager/monitor', { cookie });
+    const mkey = r.data.monitorKey;
+    check('manager gets a generated monitor key (monitor- + 24 hex)', typeof mkey === 'string' && /^monitor-[0-9a-f]{24}$/.test(mkey), String(mkey));
+    const monRes = await fetch(BASE + '/api/monitor/summary', { headers: { 'X-Monitor-Key': mkey } });
+    const mon = await monRes.json();
+    check('monitor summary with header key → 200', monRes.status === 200);
+    check('monitor summary lists the unreviewed report', Array.isArray(mon.unreviewedReports) && mon.unreviewedReports.some((x) => x.id === report.id && x.employeeName === 'Tech Worker' && x.siteName === 'Oakwood Club'));
+    const meJson = await (await fetch(BASE + '/api/me', { headers: { Authorization: 'Device ' + techDevice } })).json();
+    check('monitor key absent from employee /api/me payload', !JSON.stringify(meJson).includes(mkey));
+    const sitesText2 = await (await fetch(BASE + '/api/sites', { headers: { Authorization: 'Device ' + techDevice } })).text();
+    check('monitor key absent from employee sites payload', !sitesText2.includes(mkey));
+    const cfgText2 = await (await fetch(BASE + '/api/config')).text();
+    check('monitor key absent from public config', !cfgText2.includes(mkey));
+    r = await req(`/api/manager/reports/${report.id}/review`, { method: 'POST', cookie });
+    check('manager marks report reviewed (reviewedAt set)', r.status === 200 && r.data.report.status === 'reviewed' && !!r.data.report.reviewedAt);
+    const mon2 = await (await fetch(BASE + '/api/monitor/summary?key=' + encodeURIComponent(mkey))).json();
+    check('monitor summary (query key) no longer lists it unreviewed', !mon2.unreviewedReports.some((x) => x.id === report.id));
+
+    console.log('\n— Work orders: create, assign, start —');
+    const yesterday = new Date(Date.now() - 86400000).toLocaleDateString('en-CA');
+    r = await req('/api/manager/work-orders', { method: 'POST', cookie, body: { siteId: oakwood.id, title: 'Replace gate lock', description: 'Cut off the broken padlock and fit a new one.', assignedEmployeeId: tech.id, dueDate: yesterday, priority: 'high' } });
+    const wo = r.data.workOrder;
+    check('manager creates work order (open, assignee resolved)', r.status === 200 && wo.status === 'open' && wo.assigneeName === 'Tech Worker' && wo.priority === 'high', JSON.stringify(r.data));
+    check('past-due open work order flagged OVERDUE', wo.overdue === true);
+    r = await req('/api/manager/work-orders', { method: 'POST', cookie, body: { siteId: oakwood.id, title: 'Second job', assignedEmployeeId: tech.id } });
+    const wo2 = r.data.workOrder;
+    check('second work order defaults (normal priority, not overdue)', r.status === 200 && wo2.priority === 'normal' && wo2.overdue === false);
+    r = await req('/api/manager/work-orders', { method: 'POST', cookie, body: { siteId: oakwood.id, title: '', assignedEmployeeId: tech.id } });
+    check('work order without a title rejected', r.status === 400);
+    r = await req('/api/me/work-orders', { device: techDevice });
+    check('assigned employee sees both work orders', r.data.workOrders.filter((w) => [wo.id, wo2.id].includes(w.id)).length === 2);
+    r = await req(`/api/me/work-orders/${wo.id}`, { device });
+    check('unassigned employee cannot open the work order', r.status === 404);
+    r = await req(`/api/me/work-orders/${wo.id}/start`, { method: 'POST', device: techDevice, body: {} });
+    check('employee starts the work order → in_progress', r.status === 200 && r.data.workOrder.status === 'in_progress');
+
+    console.log('\n— Job clock (per work order) —');
+    r = await req(`/api/me/work-orders/${wo.id}/job-in`, { method: 'POST', device: techDevice, body: { ...OUTSIDE } });
+    const sess1 = r.data.session;
+    check('job clock-in works from OUTSIDE the geofence (travel time counts)', r.status === 200 && !!sess1 && sess1.endAt === null, JSON.stringify(r.data));
+    check('job clock-in recorded the GPS position', !!sess1 && sess1.startLat === OUTSIDE.lat && sess1.startLng === OUTSIDE.lng);
+    r = await req('/api/me', { device: techDevice });
+    check('/api/me shows the active job session', !!r.data.activeJobSession && r.data.activeJobSession.workOrderId === wo.id);
+    r = await req(`/api/me/work-orders/${wo2.id}/job-in`, { method: 'POST', device: techDevice, body: { ...INSIDE } });
+    check('job-in on a 2nd work order auto-closes the 1st session', r.status === 200 && r.data.autoClosedSessionId === sess1.id, JSON.stringify(r.data));
+    r = await req(`/api/manager/work-orders/${wo.id}`, { cookie });
+    const sess1After = r.data.workOrder.sessions.find((s) => s.id === sess1.id);
+    check('auto-closed session is marked autoClosed and has an end time', !!sess1After && sess1After.autoClosed === true && !!sess1After.endAt);
+    r = await req(`/api/me/work-orders/${wo2.id}/job-out`, { method: 'POST', device: techDevice, body: { note: 'Done for now' } });
+    check('job clock-out ends the session', r.status === 200 && !!r.data.session.endAt);
+    r = await req(`/api/me/work-orders/${wo2.id}/job-out`, { method: 'POST', device: techDevice, body: {} });
+    check('second job-out refused (no running session)', r.status === 409);
+    r = await req(`/api/me/work-orders/${wo.id}/job-in`, { method: 'POST', device: techDevice, body: {} });
+    const sess2 = r.data.session;
+    check('job clock-in again on the work order', r.status === 200 && !!sess2);
+    r = await req(`/api/manager/work-orders/${wo.id}/sessions/${sess2.id}/close`, { method: 'POST', cookie, body: { endAt: sess2.startAt } });
+    check('manager close at/before the start time rejected', r.status === 400);
+    r = await req(`/api/manager/work-orders/${wo.id}/sessions/${sess2.id}/close`, { method: 'POST', cookie, body: { endAt: sess2.startAt + 90 * 60000, note: 'Forgot to clock out' } });
+    check('manager closes a forgotten session (marked managerClosed)', r.status === 200 && r.data.session.managerClosed === true);
+    r = await req(`/api/manager/work-orders/${wo.id}`, { cookie });
+    check('job time totals: 90 closed minutes / 1.50 total hours', r.data.workOrder.closedMinutes === 90 && r.data.workOrder.totalHours === 1.5, JSON.stringify({ closed: r.data.workOrder.closedMinutes, total: r.data.workOrder.totalHours }));
+    r = await req(`/api/manager/work-orders/${wo.id}/sessions/${sess1.id}`, { method: 'DELETE', cookie });
+    check('manager can delete a job session (correction)', r.status === 200);
+
+    console.log('\n— Receipts —');
+    r = await req(`/api/me/work-orders/${wo.id}/receipts`, { method: 'POST', device: techDevice, body: { amount: 25.50, vendor: 'Home Depot', photo: JPEG } });
+    const rcpt1 = r.data.receipt;
+    check('employee adds a receipt (photo + amount), subtotal 25.50', r.status === 200 && !!rcpt1 && rcpt1.amount === 25.5 && r.data.workOrder.materialsSubtotal === 25.5, JSON.stringify(r.data));
+    r = await req(`/api/me/work-orders/${wo.id}/receipts`, { method: 'POST', device: techDevice, body: { amount: 0, photo: JPEG } });
+    check('receipt amount of 0 rejected', r.status === 400);
+    r = await req(`/api/me/work-orders/${wo.id}/receipts`, { method: 'POST', device: techDevice, body: { amount: -5, photo: JPEG } });
+    check('negative receipt amount rejected', r.status === 400);
+    r = await req(`/api/me/work-orders/${wo.id}/receipts`, { method: 'POST', device: techDevice, body: { amount: 'abc', photo: JPEG } });
+    check('non-numeric receipt amount rejected', r.status === 400);
+    r = await req(`/api/me/work-orders/${wo.id}/receipts`, { method: 'POST', device: techDevice, body: { amount: 10 } });
+    check('receipt without a photo rejected', r.status === 400);
+    r = await req(`/api/manager/work-orders/${wo.id}/receipts`, { method: 'POST', cookie, body: { amount: 10, vendor: 'Ace Hardware', photo: JPEG } });
+    const rcpt2 = r.data.receipt;
+    check('manager adds a receipt; subtotal = 35.50', r.status === 200 && r.data.workOrder.materialsSubtotal === 35.5, JSON.stringify(r.data));
+    check('manager-added receipt attributed to Manager', !!rcpt2 && rcpt2.creatorName === 'Manager');
+    r = await req(`/api/me/work-orders/${wo.id}/receipts/${rcpt2.id}`, { method: 'DELETE', device: techDevice });
+    check("employee cannot delete someone else's receipt", r.status === 403);
+    r = await req(`/api/manager/work-orders/${wo.id}/receipts/${rcpt2.id}`, { method: 'DELETE', cookie });
+    check('manager deletes the receipt; subtotal back to 25.50', r.status === 200 && r.data.workOrder.materialsSubtotal === 25.5);
+    r = await req(`/api/manager/work-orders/${wo.id}/receipts`, { method: 'POST', cookie, body: { amount: 10, vendor: 'Ace Hardware', photo: JPEG } });
+    check('receipt re-added for the export checks (subtotal 35.50)', r.status === 200 && r.data.workOrder.materialsSubtotal === 35.5);
+
+    console.log('\n— Completion + exports —');
+    const ntfyBeforeComplete = ntfyPosts.length;
+    r = await req(`/api/me/work-orders/${wo.id}/complete`, { method: 'POST', device: techDevice, body: {} });
+    check('completion without a note rejected', r.status === 400);
+    r = await req(`/api/me/work-orders/${wo.id}/complete`, { method: 'POST', device: techDevice, body: { note: 'New padlock fitted and tested.', photo: JPEG } });
+    check('employee completes with note + photo', r.status === 200 && r.data.workOrder.status === 'completed' && !!r.data.workOrder.completedAt && !!r.data.workOrder.completionPhotoUrl, JSON.stringify(r.data));
+    check('completed work order is no longer overdue', r.data.workOrder.overdue === false);
+    check('ntfy "Work order completed" push fired', await waitFor(() => ntfyPosts.slice(ntfyBeforeComplete).some((x) => x.title === 'Work order completed' && x.body.includes('Replace gate lock'))));
+    r = await req(`/api/me/work-orders/${wo.id}/job-in`, { method: 'POST', device: techDevice, body: {} });
+    check('job clock-in on a completed work order refused', r.status === 409);
+    const pdfRes = await fetch(BASE + `/api/manager/work-orders/${wo.id}/report.pdf`, { headers: { Cookie: cookie } });
+    const pdfBuf = Buffer.from(await pdfRes.arrayBuffer());
+    check('PDF export downloads (application/pdf)', pdfRes.status === 200 && (pdfRes.headers.get('content-type') || '').includes('application/pdf'));
+    check('PDF starts with %PDF', pdfBuf.slice(0, 5).toString() === '%PDF-');
+    const pdfText = pdfBuf.toString('latin1');
+    check('PDF contains TOTAL JOB TIME: 1.50 hours', pdfText.includes('TOTAL JOB TIME: 1.50 hours'));
+    check('PDF contains MATERIALS SUBTOTAL: $35.50', pdfText.includes('MATERIALS SUBTOTAL: $35.50'));
+    check('PDF embeds receipt photos (DCTDecode image XObject)', pdfText.includes('/DCTDecode'));
+    const pdfNoAuth = await fetch(BASE + `/api/manager/work-orders/${wo.id}/report.pdf`);
+    check('PDF export requires manager login', pdfNoAuth.status === 401);
+    const xRes = await fetch(BASE + `/api/manager/work-orders/${wo.id}/report.xlsx`, { headers: { Cookie: cookie } });
+    const xBuf = Buffer.from(await xRes.arrayBuffer());
+    check('Excel export downloads (PK zip signature)', xRes.status === 200 && xBuf.slice(0, 2).toString() === 'PK');
+    const entries = unzip(xBuf);
+    check('xlsx has workbook + Summary/Time Log/Receipts sheets', !!entries['xl/workbook.xml'] && !!entries['xl/worksheets/sheet1.xml'] && !!entries['xl/worksheets/sheet2.xml'] && !!entries['xl/worksheets/sheet3.xml'], Object.keys(entries).join(','));
+    check('xlsx workbook names all three sheets', !!entries['xl/workbook.xml'] && entries['xl/workbook.xml'].includes('Summary') && entries['xl/workbook.xml'].includes('Time Log') && entries['xl/workbook.xml'].includes('Receipts'));
+    check('xlsx Summary carries total hours 1.5 and subtotal 35.5', !!entries['xl/worksheets/sheet1.xml'] && entries['xl/worksheets/sheet1.xml'].includes('<v>1.5</v>') && entries['xl/worksheets/sheet1.xml'].includes('<v>35.5</v>'), entries['xl/worksheets/sheet1.xml']);
+    check('xlsx Time Log has the TOTAL row at 1.5 hours', !!entries['xl/worksheets/sheet2.xml'] && entries['xl/worksheets/sheet2.xml'].includes('TOTAL') && entries['xl/worksheets/sheet2.xml'].includes('<v>1.5</v>'));
+    check('xlsx Receipts lists Home Depot + SUBTOTAL row', !!entries['xl/worksheets/sheet3.xml'] && entries['xl/worksheets/sheet3.xml'].includes('Home Depot') && entries['xl/worksheets/sheet3.xml'].includes('SUBTOTAL'));
+    const mon3 = await (await fetch(BASE + '/api/monitor/summary', { headers: { 'X-Monitor-Key': mkey } })).json();
+    check('monitor summary shows the completion in the last 24h', mon3.workOrders.completedLast24h.some((x) => x.id === wo.id));
+    check('monitor summary shows the 2nd work order still open/in-progress', mon3.workOrders.open.some((x) => x.id === wo2.id) || mon3.workOrders.inProgress.some((x) => x.id === wo2.id));
+
+    console.log('\n— Work order edit / cancel / reopen —');
+    r = await req(`/api/manager/work-orders/${wo2.id}`, { method: 'PUT', cookie, body: { priority: 'urgent', dueDate: yesterday } });
+    check('manager edits work order (priority + past due date → overdue)', r.status === 200 && r.data.workOrder.priority === 'urgent' && r.data.workOrder.overdue === true);
+    r = await req(`/api/manager/work-orders/${wo2.id}`, { method: 'PUT', cookie, body: { assignedEmployeeId: emp.id } });
+    check('manager reassigns work order', r.status === 200 && r.data.workOrder.assigneeName === 'Test Worker');
+    r = await req(`/api/manager/work-orders/${wo2.id}`, { method: 'PUT', cookie, body: { status: 'cancelled' } });
+    check('manager cancels work order (no longer overdue)', r.status === 200 && r.data.workOrder.status === 'cancelled' && r.data.workOrder.overdue === false);
+    r = await req(`/api/manager/work-orders/${wo2.id}`, { method: 'PUT', cookie, body: { status: 'open' } });
+    check('manager reopens work order', r.status === 200 && r.data.workOrder.status === 'open');
+
+    console.log('\n— Explicit completion ONLY via Mark completed —');
+    r = await req('/api/manager/work-orders', { method: 'POST', cookie, body: { siteId: oakwood.id, title: 'Pump repair', assignedEmployeeId: tech.id } });
+    const wo3 = r.data.workOrder;
+    r = await req('/api/manager/work-orders', { method: 'POST', cookie, body: { siteId: oakwood.id, title: 'Light fixture swap', assignedEmployeeId: tech.id } });
+    const wo4 = r.data.workOrder;
+    const woStatus = async (id) => (await req(`/api/manager/work-orders/${id}`, { cookie })).data.workOrder.status;
+    r = await req(`/api/me/work-orders/${wo3.id}/job-in`, { method: 'POST', device: techDevice, body: {} });
+    check('job-in starts work on wo3 (status in_progress)', r.status === 200 && (await woStatus(wo3.id)) === 'in_progress');
+    r = await req(`/api/me/work-orders/${wo3.id}/job-out`, { method: 'POST', device: techDevice, body: {} });
+    check('job clock-out does NOT complete the work order', r.status === 200 && (await woStatus(wo3.id)) === 'in_progress');
+    r = await req(`/api/me/work-orders/${wo3.id}/receipts`, { method: 'POST', device: techDevice, body: { amount: 5, vendor: 'Depot', photo: JPEG } });
+    check('adding a receipt does NOT complete the work order', r.status === 200 && (await woStatus(wo3.id)) === 'in_progress');
+    r = await req(`/api/me/work-orders/${wo4.id}/job-in`, { method: 'POST', device: techDevice, body: {} });
+    check('switching to another work order does NOT complete the first', r.status === 200 && (await woStatus(wo3.id)) === 'in_progress');
+    r = await req(`/api/manager/work-orders/${wo3.id}`, { method: 'PUT', cookie, body: { status: 'completed' } });
+    check('manager edit CANNOT set status completed (employee action only)', r.status === 400 && (await woStatus(wo3.id)) === 'in_progress');
+
+    console.log('\n— Drafts autosave / restore —');
+    const histBeforeDrafts = (await req('/api/manager/history', { cookie })).data.history.length;
+    r = await req('/api/me/drafts', { method: 'PUT', device: techDevice, body: { workOrderId: wo4.id, kind: 'completion', fields: { note: 'Waiting on a part — finish tomorrow' } } });
+    check('completion draft saves', r.status === 200 && r.data.draft.fields.note === 'Waiting on a part — finish tomorrow', JSON.stringify(r.data));
+    r = await req(`/api/me/drafts?workOrderId=${wo4.id}&kind=completion`, { device: techDevice });
+    check('draft fetched back intact after switching away', r.data.drafts.length === 1 && r.data.drafts[0].fields.note === 'Waiting on a part — finish tomorrow');
+    check('draft save does NOT change work order status', (await woStatus(wo4.id)) === 'in_progress');
+    const histAfterDrafts = (await req('/api/manager/history', { cookie })).data.history.length;
+    check('draft saves are NOT written to history', histAfterDrafts === histBeforeDrafts, `${histBeforeDrafts} -> ${histAfterDrafts}`);
+    r = await req('/api/me/drafts', { method: 'PUT', device: techDevice, body: { workOrderId: wo4.id, kind: 'receipt', fields: { amount: '12.30', vendor: 'Depot', note: 'Bulbs' } } });
+    check('receipt draft saves', r.status === 200 && r.data.draft.kind === 'receipt');
+    r = await req('/api/me/drafts', { method: 'PUT', device: techDevice, body: { kind: 'report', fields: { title: 'Leak draft', body: 'Under the sink', siteId: oakwood.id } } });
+    check('report draft saves (no work order attached)', r.status === 200 && r.data.draft.workOrderId === null);
+    r = await req('/api/me/drafts?kind=report', { device: techDevice });
+    check('report draft fetched back intact', r.data.drafts.length === 1 && r.data.drafts[0].fields.title === 'Leak draft');
+    r = await req('/api/me/drafts', { method: 'PUT', device: techDevice, body: { workOrderId: wo4.id, kind: 'bogus', fields: {} } });
+    check('draft with a bad kind rejected', r.status === 400);
+    r = await req('/api/me/drafts', { method: 'PUT', device, body: { workOrderId: wo4.id, kind: 'completion', fields: { note: 'not mine' } } });
+    check("draft for someone else's work order rejected", r.status === 404);
+    r = await req(`/api/me/work-orders/${wo4.id}/receipts`, { method: 'POST', device: techDevice, body: { amount: 12.30, vendor: 'Depot', photo: JPEG } });
+    check('receipt submits on wo4', r.status === 200);
+    r = await req(`/api/me/drafts?workOrderId=${wo4.id}&kind=receipt`, { device: techDevice });
+    check('receipt draft cleared after submitting the receipt', r.data.drafts.length === 0);
+    r = await req('/api/reports', { method: 'POST', device: techDevice, body: { siteId: oakwood.id, title: 'Leak under sink', body: 'Under the sink', photos: [] } });
+    check('report submits', r.status === 200);
+    r = await req('/api/me/drafts?kind=report', { device: techDevice });
+    check('report draft cleared after submitting the report', r.data.drafts.length === 0);
+    r = await req(`/api/me/work-orders/${wo4.id}/complete`, { method: 'POST', device: techDevice, body: { note: 'Fixture swapped and tested.' } });
+    check('explicit Mark completed completes wo4', r.status === 200 && r.data.workOrder.status === 'completed');
+    r = await req(`/api/me/drafts?workOrderId=${wo4.id}&kind=completion`, { device: techDevice });
+    check('completion draft cleared after completing', r.data.drafts.length === 0);
+
+    console.log('\n— History / audit log —');
+    r = await req('/api/manager/history');
+    check('history requires manager login (no auth → 401)', r.status === 401);
+    r = await req('/api/manager/history', { device: techDevice });
+    check('history forbidden for employees (device token → 401)', r.status === 401);
+    r = await req(`/api/manager/history?workOrderId=${wo.id}`, { cookie });
+    const woHist = r.data.history;
+    check('per-WO history has the full timeline (created, sessions, receipts, completed)',
+      ['created', 'session_started', 'session_ended', 'receipt_added', 'completed'].every((a) => woHist.some((h) => h.action === a)), JSON.stringify(woHist.map((h) => h.action)));
+    const sessDel = woHist.find((h) => h.action === 'session_deleted');
+    check('deleted session entry keeps a full snapshot (recoverable)', !!sessDel && !!sessDel.snapshot && sessDel.snapshot.id === sess1.id, JSON.stringify(sessDel));
+    r = await req('/api/manager/history?entityType=receipt', { cookie });
+    const rcptDel = r.data.history.find((h) => h.action === 'receipt_deleted');
+    check('deleted receipt entry keeps a snapshot (amount + vendor)', !!rcptDel && rcptDel.snapshot.amount === 10 && rcptDel.snapshot.vendor === 'Ace Hardware', JSON.stringify(rcptDel));
+    r = await req(`/api/manager/history?workOrderId=${wo2.id}`, { cookie });
+    const prioEdit = r.data.history.find((h) => h.action === 'updated' && h.changes && h.changes.priority);
+    check('edit entry records from/to (priority normal → urgent)', !!prioEdit && prioEdit.changes.priority.from === 'normal' && prioEdit.changes.priority.to === 'urgent', JSON.stringify(prioEdit));
+    r = await req('/api/manager/history?q=' + encodeURIComponent('Ace Hardware'), { cookie });
+    check('history search finds entries by changed value (Ace Hardware)', r.data.history.length >= 1 && r.data.history.every((h) => JSON.stringify(h).toLowerCase().includes('ace hardware')), 'got ' + r.data.history.length);
+    r = await req('/api/manager/history?q=' + encodeURIComponent('Tech Worker'), { cookie });
+    check('history search finds entries by actor name', r.data.history.length >= 1 && r.data.history.some((h) => h.actorName === 'Tech Worker'));
+    r = await req('/api/manager/history?q=zzz-no-such-thing', { cookie });
+    check('history search with no match returns empty', r.status === 200 && r.data.history.length === 0);
+    r = await req('/api/manager/history?since=' + (Date.now() + 3600000), { cookie });
+    check('history since filter excludes older entries', r.status === 200 && r.data.history.length === 0);
+    r = await req('/api/manager/history', { method: 'DELETE', cookie });
+    check('history cannot be deleted via the API', r.status === 404);
+    r = await req('/api/manager/history', { method: 'POST', cookie, body: {} });
+    check('history cannot be created via the API', r.status === 404);
+
+    console.log('\n— Spanish: UI language, translations, graceful failure —');
+    r = await req('/api/me/lang', { method: 'PUT', device: techDevice, body: { lang: 'es' } });
+    check('employee switches UI language to Spanish', r.status === 200 && r.data.lang === 'es');
+    r = await req('/api/me/lang', { method: 'PUT', device: techDevice, body: { lang: 'fr' } });
+    check('unsupported language rejected', r.status === 400);
+    r = await req('/api/me', { device: techDevice });
+    check('language preference persisted on the employee record', r.data.employee.lang === 'es');
+    const hitsBeforeWo = translateHits.length;
+    r = await req('/api/manager/work-orders', { method: 'POST', cookie, body: { siteId: oakwood.id, title: 'Fix the pump', description: 'Replace the seal and test.', assignedEmployeeId: tech.id } });
+    const woEs = r.data.workOrder;
+    check('WO Spanish translation generated + stored on create', r.status === 200 && woEs.titleEs === 'ES(Fix the pump)' && woEs.descriptionEs === 'ES(Replace the seal and test.)' && woEs.translationPending === false, JSON.stringify(woEs));
+    check('translation service was called for title + description', translateHits.length >= hitsBeforeWo + 2, `${hitsBeforeWo} -> ${translateHits.length}`);
+    const hitsAfterCreate = translateHits.length;
+    r = await req('/api/me/work-orders', { device: techDevice });
+    const woEsView = r.data.workOrders.find((w) => w.id === woEs.id);
+    check('ES employee sees the work order in Spanish', !!woEsView && woEsView.title === 'ES(Fix the pump)' && woEsView.description === 'ES(Replace the seal and test.)', JSON.stringify(woEsView));
+    check('WO payload carries BOTH languages (per-view toggle data)', !!woEsView && woEsView.titleEn === 'Fix the pump' && woEsView.titleEs === 'ES(Fix the pump)' && woEsView.descriptionEn === 'Replace the seal and test.');
+    r = await req('/api/me/work-orders', { device: techDevice });
+    check('repeat views serve the CACHE (no new translation calls)', translateHits.length === hitsAfterCreate, `${hitsAfterCreate} -> ${translateHits.length}`);
+    const statusBeforeToggle = (await req(`/api/manager/work-orders/${woEs.id}`, { cookie })).data.workOrder.status;
+    r = await req('/api/me', { device: techDevice });
+    check('saved preference still ES (per-view toggle never touches it)', r.data.employee.lang === 'es');
+    check('language viewing mutates no work order data', (await req(`/api/manager/work-orders/${woEs.id}`, { cookie })).data.workOrder.status === statusBeforeToggle);
+    r = await req('/api/reports', { method: 'POST', device: techDevice, body: { siteId: oakwood.id, title: 'Puerta rota', body: 'La puerta no cierra.', lang: 'es', photos: [] } });
+    const repEs = r.data.report;
+    check('Spanish report keeps the original text', r.status === 200 && repEs.body === 'La puerta no cierra.' && repEs.lang === 'es', JSON.stringify(repEs));
+    check('Spanish report stores English for the manager', repEs.bodyEn === 'EN(La puerta no cierra.)' && repEs.titleEn === 'EN(Puerta rota)' && repEs.translationPending === false, JSON.stringify(repEs));
+    r = await req(`/api/me/work-orders/${wo3.id}/complete`, { method: 'POST', device: techDevice, body: { note: 'Se cambió la bomba.', lang: 'es' } });
+    check('completion note: original kept + English stored', r.status === 200 && r.data.workOrder.completionNote === 'Se cambió la bomba.' && r.data.workOrder.completionNoteEn === 'EN(Se cambió la bomba.)', JSON.stringify(r.data.workOrder));
+    r = await req(`/api/me/work-orders/${woEs.id}/receipts`, { method: 'POST', device: techDevice, body: { amount: 7.25, vendor: 'Depot', note: 'Tornillos y tuercas', lang: 'es', photo: JPEG } });
+    check('receipt note: original kept + English stored', r.status === 200 && r.data.receipt.note === 'Tornillos y tuercas' && r.data.receipt.noteEn === 'EN(Tornillos y tuercas)', JSON.stringify(r.data.receipt));
+    translateDown = true;
+    r = await req('/api/reports', { method: 'POST', device: techDevice, body: { siteId: oakwood.id, title: 'Fuga de agua', body: 'Hay una fuga en el baño.', lang: 'es', photos: [] } });
+    const repDown = r.data.report;
+    check('report still submits while translation is DOWN (never blocked)', r.status === 200 && repDown.body === 'Hay una fuga en el baño.', JSON.stringify(repDown));
+    check('failed translation → translationPending, no English yet', repDown.translationPending === true && !repDown.bodyEn);
+    r = await req('/api/manager/work-orders', { method: 'POST', cookie, body: { siteId: oakwood.id, title: 'Paint the hall', assignedEmployeeId: tech.id } });
+    const woDown = r.data.workOrder;
+    check('WO still created while translation is DOWN (pending, no Spanish yet)', r.status === 200 && woDown.translationPending === true && !woDown.titleEs, JSON.stringify(woDown));
+    translateDown = false;
+    let repRetried = null;
+    for (let i = 0; i < 30 && !repRetried; i++) {
+      const rr = await req('/api/manager/reports', { cookie });
+      const found = rr.data.reports.find((x) => x.id === repDown.id);
+      if (found && found.bodyEn === 'EN(Hay una fuga en el baño.)' && !found.translationPending) repRetried = found;
+      else await new Promise((res2) => setTimeout(res2, 120));
+    }
+    check('pending report translation retried lazily on manager view', !!repRetried);
+    let woRetried = null;
+    for (let i = 0; i < 30 && !woRetried; i++) {
+      await req('/api/manager/work-orders', { cookie });
+      const rr = await req(`/api/manager/work-orders/${woDown.id}`, { cookie });
+      if (rr.data.workOrder.titleEs === 'ES(Paint the hall)' && !rr.data.workOrder.translationPending) woRetried = rr.data.workOrder;
+      else await new Promise((res2) => setTimeout(res2, 120));
+    }
+    check('pending WO translation retried lazily on manager view', !!woRetried);
+    r = await req('/api/me/lang', { method: 'PUT', device: techDevice, body: { lang: 'en' } });
+    check('employee can switch back to English', r.status === 200 && r.data.lang === 'en');
+    r = await req('/api/me/work-orders', { device: techDevice });
+    const woEnView = r.data.workOrders.find((w) => w.id === woEs.id);
+    check('EN employee sees the English original', !!woEnView && woEnView.title === 'Fix the pump');
 
     console.log('\n— Frontend serves —');
     const home = await fetch(BASE + '/');

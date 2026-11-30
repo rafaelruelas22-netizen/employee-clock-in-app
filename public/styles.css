@@ -13,6 +13,11 @@ label{font-size:13px;color:var(--muted);font-weight:600}
 .muted{color:var(--muted)}.err{color:var(--bad);font-weight:600}.ok{color:var(--ok);font-weight:600}
 .pill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;background:#e8edf1}
 .pill.working{background:#d9f2e2;color:var(--ok)}.pill.on_lunch,.pill.on_break{background:#fdeec9;color:#8a6100}
+.pill.open{background:#eaf2fa;color:var(--brand)}.pill.in_progress{background:#fdeec9;color:#8a6100}
+.pill.completed,.pill.reviewed{background:#d9f2e2;color:var(--ok)}.pill.cancelled{background:#f6dcd9;color:var(--bad)}
+.pill.submitted{background:#fdeec9;color:#8a6100}
+.overdue{color:var(--bad);font-weight:700}
+a button{width:100%}a{text-decoration:none}
 .row{display:flex;gap:8px;align-items:center}.row>*{flex:1}.row .fix{flex:0 0 auto}
 table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:7px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
 .thumb{width:44px;height:44px;object-fit:cover;border-radius:8px;cursor:pointer}

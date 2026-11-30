@@ -95,6 +95,118 @@ attempt no longer disappears — it is recorded and the manager is alerted:
   fire-and-forget: if the network is down, the punch refusal is
   unaffected and the attempt is still logged.
 
+## Maintenance: work orders, field reports, job clock, receipts
+
+The app also runs the maintenance side of the business:
+
+- **Field reports (technicians):** an employee files a report from their
+  phone — site, title, details, and photos. It lands as **submitted**;
+  the manager reads it in Manager → Field reports and marks it
+  **reviewed**. Submitting a report fires the same ntfy phone push
+  ("New field report").
+- **Work orders (manager):** the manager creates a work order — site,
+  title, description, assigned technician, optional due date, priority
+  (low/normal/high/urgent). Past-due open orders are flagged **OVERDUE**
+  everywhere they appear. The technician can **Start** it, and the
+  manager can edit, reassign, cancel, or reopen it.
+- **Explicit completion only:** a work order is *never* completed
+  implicitly — not by job clock-out, not by adding receipts, not by
+  switching to another job, not by filing a report, and not from the
+  manager's edit screen. The only path to **completed** is the assigned
+  technician tapping the dedicated **Mark completed** button on that
+  work order and confirming with a completion note (photo optional).
+  Only that action stamps `completedAt`/`completedBy` and fires the
+  "Work order completed" push.
+- **Job clock (per work order, for invoicing):** separate from the
+  regular shift clock-in. The technician clocks in *on the work order*
+  when heading out and clocks out when done, as many sessions as the
+  job takes. It is deliberately **not geofence-blocked** (travel time
+  counts) but GPS is recorded when available. **One** active job
+  session per employee: starting another auto-closes the previous one
+  (marked `autoClosed`). The manager can close a forgotten session at a
+  chosen time (marked `managerClosed`) or delete a session. Each work
+  order totals its job time — that total is what goes on the invoice.
+- **Receipts tab (per work order):** photo of the receipt (required),
+  amount, vendor, note. The work order shows a running **materials
+  subtotal**. The person who added a receipt, or the manager, can
+  delete it.
+- **Client-ready exports (manager, per work order):**
+  **Export PDF** and **Export Excel** buttons produce a report with the
+  job details, every job-clock session with the **total job hours**,
+  the receipts with the **materials subtotal**, the completion note,
+  and the receipt photos embedded in the PDF. The Excel file is a real
+  `.xlsx` with Summary / Time Log / Receipts sheets.
+- **Drafts autosave:** anything a technician types but doesn't submit —
+  a completion note, a half-filled receipt, a report being composed —
+  autosaves to the server (about a second after typing, and whenever
+  they switch away) and is restored when they come back. Drafts are
+  cleared only when the item is actually submitted, and a draft never
+  changes a work order's status.
+
+## History / audit log (manager only)
+
+Every mutation to work orders, reports, job sessions, and receipts is
+written to an append-only **history**: who (employee or manager), when,
+what action (created, updated with field-by-field *from → to*, status
+changed, session started/ended/deleted, receipt added/deleted, report
+submitted/reviewed, completed), and — for deletions — a **full snapshot
+of the deleted record**, so previous information can always be
+recovered after an accidental change or delete. Draft saves are
+deliberately not logged. History is readable only with a manager login
+(`GET /api/manager/history?workOrderId=&entityType=&q=&since=`, with
+text search across actor names, titles, and changed values), shows as a
+**History tab** on each work order, and cannot be created, edited, or
+deleted through the API.
+
+## Muse monitoring
+
+The app exposes a read-only summary feed so Muse can keep an eye on
+the operation: `GET /api/monitor/summary` returns unreviewed reports,
+open / in-progress work orders (with overdue flags), completions in the
+last 24 hours, and active job sessions. It is protected by a dedicated
+**monitor key** (generated once, stored in settings) sent as the
+`X-Monitor-Key` header or `?key=`; without it the endpoint returns 401.
+The key appears **only** in Manager → **Muse monitoring** — never in
+any employee or public payload. **To turn on monitoring, give that key
+to Muse**; Muse then checks hourly during the workday (new reports)
+and sends a 7am roundup (unfinished work orders, overdue items,
+unreviewed reports).
+
+## Spanish / Español
+
+- **Employee UI in Spanish:** an **EN | ES** toggle on the employee
+  home switches the whole employee side — punch buttons, Work section,
+  work orders, reports, receipts, schedule — between English and
+  Spanish. The choice persists per employee (saved on their record and
+  on the device). The Manager view stays English.
+- **Per-view toggle on a work order:** the employee work-order screen
+  has its own **Show in English / Mostrar en español** toggle that
+  instantly flips that work order's title, description, notes, and
+  status labels — handy for handing the phone to a tenant or client.
+  It renders entirely from stored data (no network call, works
+  offline); if a field's Spanish isn't generated yet, the English shows
+  with a "translation pending" note. The toggle is temporary — it never
+  changes the worker's saved language preference.
+- **Content translation:** when a work order is created or its title /
+  description edited, Spanish versions are generated once and **cached
+  on the record** (`titleEs` / `descriptionEs`) — views never call the
+  translation service. Reports, completion notes, and receipt notes
+  written in Spanish keep the **original** and store an English
+  translation alongside (`bodyEn`, `completionNoteEn`, `noteEn`); the
+  manager reads the English, with a **View original (Spanish)** toggle
+  on reports.
+- **Translation engine — honest notes:** translation uses a **free,
+  no-API-key** public endpoint (Google Translate's `gtx` endpoint, with
+  MyMemory as fallback) from `lib/translate.js`, with a ~4-second
+  timeout. It is a convenience, not a guaranteed service: **if
+  translation fails or times out, the item is saved anyway** with the
+  original text and `translationPending: true`, and the translation is
+  retried lazily the next time a manager views it. A worker is never
+  blocked from submitting by a translation outage. Results are cached
+  aggressively (per record, plus a bounded shared cache in the
+  database) to stay within free rate limits. Override the endpoint with
+  `TRANSLATE_BASE_URL` if needed.
+
 ## Deploying (generic host: Render / Fly.io / Railway style)
 
 You need three things from the host: run a Node process, set environment
@@ -147,8 +259,12 @@ start` → add a Disk mounted at `/app/data` → set the env vars above.
 4. Employee names to add in Setup, and the physical NFC tags (NTAG213/216)
    to write once per site using NFC Tools, as above.
 
-Nothing in this folder has been deployed or published — it is code plus
-local verification only, ready to deploy when Rafael says go.
+This app is deployed live at
+https://employee-clock-in.onrender.com (Render free tier, from the
+public repo `rafaelruelas22-netizen/employee-clock-in-app`). Note the
+free tier's storage is temporary (`DATA_DIR=/tmp/data`): every redeploy
+or restart wipes the crew, the manager password, and all records until
+a persistent disk (paid plan) or an external database is in place.
 
 ## Layout
 
@@ -156,6 +272,10 @@ local verification only, ready to deploy when Rafael says go.
 server.js            API + static hosting (built-in http, no deps)
 lib/store.js         JSON-file data layer (atomic writes)
 lib/hours.js         Pay-period / timesheet math
+lib/pdf.js           Minimal PDF writer for work-order reports (JPEG photos embedded)
+lib/xlsx.js          Real .xlsx writer (OOXML) for work-order reports
+lib/zip.js           ZIP writer (CRC32 + deflate) used by the .xlsx writer
+lib/translate.js     Free no-key EN<->ES translation with graceful failure
 public/              Mobile-first web app (PWA manifest + service worker)
 test/run-tests.js    HTTP-level test suite (npm test)
 data/                Created at runtime: db.json + photos/ (gitignored)
@@ -165,9 +285,13 @@ Dockerfile           node:20-alpine, VOLUME /app/data
 
 ## Testing
 
-See [TESTING.md](TESTING.md) — 74 automated HTTP-level checks, all passing,
-including geofence rejection, photo enforcement, the full lunch/break
-sequence, manager clock-out, scheduler validation, pay-period math
-for a known shift (gross 9.00 / lunch 0.50 / break 0.25 / paid 8.50),
-and outside-fence attempt logging with ntfy alert delivery (against a
-local stub). Re-run any time with `npm test`.
+See [TESTING.md](TESTING.md) — 198 automated HTTP-level checks, all
+passing, including geofence rejection, photo enforcement, the full
+lunch/break sequence, manager clock-out, scheduler validation,
+pay-period math for a known shift (gross 9.00 / lunch 0.50 / break
+0.25 / paid 8.50), outside-fence attempt logging with ntfy alert
+delivery (against a local stub), work orders / job clock / receipts,
+PDF + real-xlsx exports, the monitor feed, explicit-completion rules,
+draft autosave, the audit history, and Spanish translation (against a
+local stub — tests never touch the real network). Re-run any time with
+`npm test`.

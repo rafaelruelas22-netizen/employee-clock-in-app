@@ -13,6 +13,62 @@ let selSiteId = null;
 let pendingPhoto = null;  // base64 jpeg after capture+confirm
 let pendingType = null;
 
+// ---------------- i18n (employee side only; Manager stays English) ----------------
+let uiLang = localStorage.getItem('uiLang') || 'en';
+const STR = {
+  en: { manager: 'Manager', jobSite: 'Job site', geofenceNote: (n, f) => `Geofence: you must be within ${f} ft of ${n} to punch — punches outside are refused.`, scanNfc: 'Scan NFC tag', yourPin: 'Your PIN', photoNote: "Every punch needs a photo and your phone's location.", todaysPunches: "Today's punches", noneYet: 'None yet today.', schedWeek: 'Your schedule this week', noShifts: 'No shifts scheduled this week.', off: 'Off the clock', working: 'Working', on_lunch: 'On lunch', on_break: 'On break', since: 'since', punchIn: 'Clock In', lunchStart: 'Start Lunch', lunchEnd: 'End Lunch', breakStart: 'Start Break', breakEnd: 'End Break', punchOut: 'Clock Out', work: 'Work', myWorkOrders: 'My Work Orders', fileReport: 'File a Report', myReports: 'My Reports', reportTitle: 'Title', reportDetails: 'Details', reportPhotos: 'Photos', submitReport: 'Submit report', addPhotos: 'Add photos', photosSelected: (n) => `${n} photo(s) selected`, site: 'Site', due: 'Due', overdue: 'OVERDUE', totalTime: 'Total job time', jobIn: 'Job clock in', jobOut: 'Job clock out', start: 'Start work', view: 'Open', markCompleted: 'Mark completed', completionNote: 'Completion note (what was done)', completionPhoto: 'Completion photo (optional)', confirmCompletion: 'Confirm completion', cancel: 'Cancel', details: 'Details', time: 'Time', receipts: 'Receipts', sessions: 'Job clock sessions', noSessions: 'No job clock sessions yet.', amount: 'Amount ($)', vendor: 'Vendor', note: 'Note', addReceipt: 'Add receipt', receiptPhoto: 'Receipt photo', materialsSubtotal: 'Materials subtotal', delete: 'Delete', status: 'Status', priority: 'Priority', description: 'Description', completed: 'Completed', created: 'Created', draftSaved: 'Draft saved ✓', reportSubmitted: 'Report submitted ✓', woCompleted: 'Work order completed ✓', receiptAdded: 'Receipt added ✓', jobClockInOk: 'Job clock started ✓', jobClockOutOk: 'Job clock stopped ✓', started: 'Work started ✓', submitted: 'Submitted', reviewed: 'Reviewed', open: 'Open', inProgress: 'In progress', cancelled: 'Cancelled', onTheJob: 'On the job clock', running: 'running', back: 'Back', photoFor: 'Photo for', checkPhoto: 'check it, then confirm.', retake: 'Retake', confirm: 'Confirm', gettingLocation: 'Getting your location…', noWorkOrders: 'No work orders assigned to you.', noReports: 'No reports yet.', titleRequired: 'Give the report a title.', noteRequired: 'A completion note is required.', amountRequired: 'Enter the receipt amount.', receiptPhotoRequired: 'Take a photo of the receipt.', pickSite: 'Pick the job site first (or tap its NFC tag).', low: 'Low', normal: 'Normal', high: 'High', urgent: 'Urgent', showInEnglish: 'Show in English', showInSpanish: 'Mostrar en español', translationPending: 'translation pending — showing English', autoClosed: 'auto-closed', managerClosed: 'manager-closed', hours: 'hours' },
+  es: { manager: 'Gerente', jobSite: 'Sitio de trabajo', geofenceNote: (n, f) => `Geocerca: debes estar a menos de ${f} pies de ${n} para fichar — los fichajes fuera de la geocerca se rechazan.`, scanNfc: 'Escanear etiqueta NFC', yourPin: 'Tu PIN', photoNote: 'Cada fichaje necesita una foto y la ubicación de tu teléfono.', todaysPunches: 'Fichajes de hoy', noneYet: 'Ninguno hoy todavía.', schedWeek: 'Tu horario esta semana', noShifts: 'Sin turnos programados esta semana.', off: 'Fuera de turno', working: 'Trabajando', on_lunch: 'En almuerzo', on_break: 'En descanso', since: 'desde', punchIn: 'Fichar entrada', lunchStart: 'Iniciar almuerzo', lunchEnd: 'Terminar almuerzo', breakStart: 'Iniciar descanso', breakEnd: 'Terminar descanso', punchOut: 'Fichar salida', work: 'Trabajo', myWorkOrders: 'Mis órdenes de trabajo', fileReport: 'Enviar un informe', myReports: 'Mis informes', reportTitle: 'Título', reportDetails: 'Detalles', reportPhotos: 'Fotos', submitReport: 'Enviar informe', addPhotos: 'Agregar fotos', photosSelected: (n) => `${n} foto(s) seleccionada(s)`, site: 'Sitio', due: 'Vence', overdue: 'VENCIDA', totalTime: 'Tiempo total del trabajo', jobIn: 'Iniciar tiempo del trabajo', jobOut: 'Detener tiempo del trabajo', start: 'Empezar trabajo', view: 'Abrir', markCompleted: 'Marcar completado', completionNote: 'Nota de finalización (qué se hizo)', completionPhoto: 'Foto de finalización (opcional)', confirmCompletion: 'Confirmar finalización', cancel: 'Cancelar', details: 'Detalles', time: 'Tiempo', receipts: 'Recibos', sessions: 'Sesiones de tiempo del trabajo', noSessions: 'Aún no hay sesiones de tiempo.', amount: 'Cantidad ($)', vendor: 'Tienda / proveedor', note: 'Nota', addReceipt: 'Agregar recibo', receiptPhoto: 'Foto del recibo', materialsSubtotal: 'Subtotal de materiales', delete: 'Eliminar', status: 'Estado', priority: 'Prioridad', description: 'Descripción', completed: 'Completado', created: 'Creado', draftSaved: 'Borrador guardado ✓', reportSubmitted: 'Informe enviado ✓', woCompleted: 'Orden de trabajo completada ✓', receiptAdded: 'Recibo agregado ✓', jobClockInOk: 'Tiempo del trabajo iniciado ✓', jobClockOutOk: 'Tiempo del trabajo detenido ✓', started: 'Trabajo iniciado ✓', submitted: 'Enviado', reviewed: 'Revisado', open: 'Abierta', inProgress: 'En curso', cancelled: 'Cancelada', onTheJob: 'En el tiempo del trabajo', running: 'en curso', back: 'Atrás', photoFor: 'Foto para', checkPhoto: 'revísala y luego confirma.', retake: 'Repetir', confirm: 'Confirmar', gettingLocation: 'Obteniendo tu ubicación…', noWorkOrders: 'No tienes órdenes de trabajo asignadas.', noReports: 'Aún no hay informes.', titleRequired: 'Ponle un título al informe.', noteRequired: 'Se requiere una nota de finalización.', amountRequired: 'Ingresa la cantidad del recibo.', receiptPhotoRequired: 'Toma una foto del recibo.', pickSite: 'Primero elige el sitio de trabajo (o toca su etiqueta NFC).', low: 'Baja', normal: 'Normal', high: 'Alta', urgent: 'Urgente', showInEnglish: 'Show in English', showInSpanish: 'Mostrar en español', translationPending: 'traducción pendiente — mostrando inglés', autoClosed: 'cierre automático', managerClosed: 'cerrado por el gerente', hours: 'horas' },
+};
+function t(k, ...a) {
+  const v = (STR[uiLang] && STR[uiLang][k]) ?? STR.en[k] ?? k;
+  return typeof v === 'function' ? v(...a) : v;
+}
+function woStatusLabel(s) {
+  return t({ open: 'open', in_progress: 'inProgress', completed: 'completed', cancelled: 'cancelled' }[s] || 'open');
+}
+function fmtElapsed(ms) {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+// Live elapsed timers: any element with .elapsed-live + data-start ticks every second.
+setInterval(() => {
+  document.querySelectorAll('.elapsed-live').forEach((el) => { el.textContent = fmtElapsed(Date.now() - Number(el.dataset.start)); });
+}, 1000);
+async function setUiLang(l) {
+  uiLang = l;
+  localStorage.setItem('uiLang', l);
+  try { await api('/api/me/lang', { method: 'PUT', body: { lang: l } }); } catch {} // persisted on the employee record too
+  if (me) { me.employee.lang = l; renderEmployee(); }
+}
+// Downscale a picked photo file to a base64 JPEG (same as the punch flow).
+function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, 800 / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      resolve(c.toDataURL('image/jpeg', 0.72));
+    };
+    img.onerror = reject;
+    img.src = URL.createObjectURL(file);
+  });
+}
+// Best-effort GPS for the job clock (never blocks: travel time counts).
+function gpsBestEffort() {
+  return new Promise((resolve) => {
+    if (!navigator.geolocation) return resolve({});
+    const timer = setTimeout(() => resolve({}), 6000);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => { clearTimeout(timer); resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }); },
+      () => { clearTimeout(timer); resolve({}); },
+      { enableHighAccuracy: true, timeout: 5000 });
+  });
+}
+
 function toast(msg, ms = 4200) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
   setTimeout(() => { t.hidden = true; }, ms);
@@ -61,6 +117,11 @@ function renderUnlinked() {
 // ---------------- employee ----------------
 async function renderEmployee() {
   try { me = await api('/api/me'); } catch { localStorage.removeItem('deviceToken'); return renderUnlinked(); }
+  woView = null;
+  if (me.employee.lang && me.employee.lang !== uiLang) { // saved preference on the record wins
+    uiLang = me.employee.lang;
+    localStorage.setItem('uiLang', uiLang);
+  }
   sites = (await api('/api/sites')).sites;
   $('#whoami').textContent = me.employee.name;
   // Tag from URL (NFC tap) selects the site
@@ -72,39 +133,47 @@ async function renderEmployee() {
   if (!selSiteId && me.siteId) selSiteId = me.siteId;
   drawEmployee();
   loadMySchedule();
+  loadWork();
 }
-const STATUS_LABEL = { off: 'Off the clock', working: 'Working', on_lunch: 'On lunch', on_break: 'On break' };
-const NEXT = { off: [['in', 'Clock In']], working: [['lunch_start', 'Start Lunch'], ['break_start', 'Start Break'], ['out', 'Clock Out']], on_lunch: [['lunch_end', 'End Lunch']], on_break: [['break_end', 'End Break']] };
+const STATUS_LABEL = { off: 'off', working: 'working', on_lunch: 'on_lunch', on_break: 'on_break' }; // keys into STR via t()
+const STATUS_LABEL_EN = { off: 'Off the clock', working: 'Working', on_lunch: 'On lunch', on_break: 'On break' }; // Manager view (always English)
+const NEXT = { off: [['in', 'punchIn']], working: [['lunch_start', 'lunchStart'], ['break_start', 'breakStart'], ['out', 'punchOut']], on_lunch: [['lunch_end', 'lunchEnd']], on_break: [['break_end', 'breakEnd']] };
 
 function drawEmployee() {
   const siteOpts = sites.map((s) => `<option value="${s.id}" ${s.id === selSiteId ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
   const site = sites.find((s) => s.id === selSiteId);
   app.innerHTML = `
     <div class="card">
-      <div class="row"><div><strong>${esc(me.employee.name)}</strong><br><span class="pill ${me.status}">${STATUS_LABEL[me.status]}</span>
-      ${me.status !== 'off' ? `<span class="muted"> since ${fmtTime(me.statusSince)}</span>` : ''}</div>
-      <div class="fix"><button class="secondary small" id="mgrBtn">Manager</button></div></div>
+      <div class="row"><div><strong>${esc(me.employee.name)}</strong><br><span class="pill ${me.status}">${t(STATUS_LABEL[me.status])}</span>
+      ${me.status !== 'off' ? `<span class="muted"> ${t('since')} ${fmtTime(me.statusSince)}</span>` : ''}</div>
+      <div class="fix"><button class="secondary small" id="mgrBtn">${t('manager')}</button></div></div>
+      <div class="row" style="margin-top:8px"><span class="muted" style="font-size:13px">EN | ES</span>
+      <button class="small ${uiLang === 'en' ? '' : 'secondary'}" id="langEn">English</button>
+      <button class="small ${uiLang === 'es' ? '' : 'secondary'}" id="langEs">Español</button></div>
     </div>
     <div class="card">
-      <label>Job site (tap the site's NFC tag, scan, or pick)</label>
-      <select id="siteSel">${siteOpts || '<option value="">No sites yet</option>'}</select>
-      ${site ? `<p class="muted">Geofence: you must be within ${site.radiusFt} ft of ${esc(site.name)} to punch — punches outside are refused.</p>` : ''}
-      <div class="row"><button class="secondary" id="nfcBtn">Scan NFC tag</button></div>
+      <label>${t('jobSite')}</label>
+      <select id="siteSel">${siteOpts || '<option value="">—</option>'}</select>
+      ${site ? `<p class="muted">${t('geofenceNote', esc(site.name), site.radiusFt)}</p>` : ''}
+      <div class="row"><button class="secondary" id="nfcBtn">${t('scanNfc')}</button></div>
       <p class="muted" id="nfcMsg"></p>
     </div>
     <div class="card" id="punchCard">
-      ${me.employee.hasPin ? '<label>Your PIN</label><input id="pin" inputmode="numeric" type="password" autocomplete="off">' : ''}
-      ${(NEXT[me.status] || []).map(([t, label]) => `<button class="big" data-punch="${t}">${label}</button>`).join('')}
-      <p class="muted">Every punch needs a photo and your phone's location.</p>
+      ${me.employee.hasPin ? `<label>${t('yourPin')}</label><input id="pin" inputmode="numeric" type="password" autocomplete="off">` : ''}
+      ${(NEXT[me.status] || []).map(([ty, key]) => `<button class="big" data-punch="${ty}">${t(key)}</button>`).join('')}
+      <p class="muted">${t('photoNote')}</p>
       <div id="photoBox"></div>
     </div>
-    <div class="card"><h3>Today's punches</h3>
-      ${me.todaysPunches.length ? me.todaysPunches.map((p) => `<div>${fmtTime(p.ts)} — <strong>${esc(p.type.replace('_', ' '))}</strong> · ${esc(p.siteName)}${p.distanceFt != null ? ` · ${p.distanceFt} ft` : ''}${p.managerEntry ? ' · <span class="pill">MANAGER OVERRIDE — no photo</span>' : ''}</div>`).join('') : '<p class="muted">None yet today.</p>'}
+    <div class="card"><h3>${t('todaysPunches')}</h3>
+      ${me.todaysPunches.length ? me.todaysPunches.map((p) => `<div>${fmtTime(p.ts)} — <strong>${esc(p.type.replace('_', ' '))}</strong> · ${esc(p.siteName)}${p.distanceFt != null ? ` · ${p.distanceFt} ft` : ''}${p.managerEntry ? ' · <span class="pill">MANAGER OVERRIDE — no photo</span>' : ''}</div>`).join('') : `<p class="muted">${t('noneYet')}</p>`}
     </div>
-    <div class="card"><h3>Your schedule this week</h3><div id="mySched"><p class="muted">Loading…</p></div></div>`;
-  $('#siteSel').onchange = (e) => { selSiteId = Number(e.target.value); drawEmployee(); loadMySchedule(); };
+    <div id="workArea"></div>
+    <div class="card"><h3>${t('schedWeek')}</h3><div id="mySched"><p class="muted">Loading…</p></div></div>`;
+  $('#siteSel').onchange = (e) => { selSiteId = Number(e.target.value); drawEmployee(); loadMySchedule(); loadWork(); };
   $('#mgrBtn').onclick = renderManagerGate;
   $('#nfcBtn').onclick = scanNfc;
+  $('#langEn').onclick = () => setUiLang('en');
+  $('#langEs').onclick = () => setUiLang('es');
   app.querySelectorAll('[data-punch]').forEach((b) => { b.onclick = () => startPhoto(b.dataset.punch); });
 }
 async function loadMySchedule() {
@@ -112,7 +181,7 @@ async function loadMySchedule() {
   const mon = mondayOf(new Date()); const sun = new Date(mon); sun.setDate(sun.getDate() + 6);
   try {
     const r = await api(`/api/me/schedule?from=${dateKey(mon)}&to=${dateKey(sun)}`);
-    el.innerHTML = r.shifts.length ? r.shifts.map((s) => `<div><strong>${s.date}</strong> · ${esc(s.siteName)} · ${s.start}–${s.end}${s.note ? ' · ' + esc(s.note) : ''}</div>`).join('') : '<p class="muted">No shifts scheduled this week.</p>';
+    el.innerHTML = r.shifts.length ? r.shifts.map((s) => `<div><strong>${s.date}</strong> · ${esc(s.siteName)} · ${s.start}–${s.end}${s.note ? ' · ' + esc(s.note) : ''}</div>`).join('') : `<p class="muted">${t('noShifts')}</p>`;
   } catch { el.innerHTML = '<p class="muted">Could not load schedule.</p>'; }
 }
 async function scanNfc() {
@@ -125,7 +194,7 @@ async function scanNfc() {
     reader.onreading = (ev) => {
       const serial = ev.serialNumber || '';
       const site = sites.find((s) => s.tagId && (s.tagId === serial || s.tagId.toUpperCase() === serial.toUpperCase()));
-      if (site) { selSiteId = site.id; toast('Tag scanned — ' + site.name); drawEmployee(); loadMySchedule(); }
+      if (site) { selSiteId = site.id; toast('Tag scanned — ' + site.name); drawEmployee(); loadMySchedule(); loadWork(); }
       else msg.textContent = 'That tag (' + serial + ') doesn\'t match a job site. Pick the site above instead.';
     };
   } catch (e) { msg.textContent = 'NFC scan failed: ' + e.message; }
@@ -147,9 +216,9 @@ function startPhoto(type) {
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
       pendingPhoto = c.toDataURL('image/jpeg', 0.72);
       $('#photoBox').innerHTML = `
-        <p><strong>Photo for ${type.replace('_', ' ')}</strong> — check it, then confirm.</p>
+        <p><strong>${t('photoFor')} ${type.replace('_', ' ')}</strong> — ${t('checkPhoto')}</p>
         <img src="${pendingPhoto}" style="width:100%;border-radius:10px">
-        <div class="row"><button class="secondary" id="retake">Retake</button><button id="confirmPunch">Confirm ${type.replace('_', ' ')}</button></div>
+        <div class="row"><button class="secondary" id="retake">${t('retake')}</button><button id="confirmPunch">${t('confirm')} ${type.replace('_', ' ')}</button></div>
         <p class="err" id="punchErr"></p>`;
       $('#retake').onclick = () => startPhoto(type);
       $('#confirmPunch').onclick = submitPunch;
@@ -161,7 +230,7 @@ function startPhoto(type) {
 }
 function submitPunch() {
   const errEl = $('#punchErr');
-  errEl.textContent = 'Getting your location…';
+  errEl.textContent = t('gettingLocation');
   navigator.geolocation.getCurrentPosition(async (pos) => {
     try {
       const r = await api('/api/punch', { method: 'POST', body: {
@@ -172,10 +241,296 @@ function submitPunch() {
       } });
       pendingPhoto = null;
       toast('Punched: ' + pendingType.replace('_', ' ') + ' ✓');
-      me = await api('/api/me'); drawEmployee(); loadMySchedule();
+      me = await api('/api/me'); drawEmployee(); loadMySchedule(); loadWork();
     } catch (e) { errEl.textContent = e.message; }
   }, (e) => { errEl.textContent = 'Location is required — allow GPS for this site in your browser and try again. (' + e.message + ')'; },
   { enableHighAccuracy: true, timeout: 15000 });
+}
+
+// ---------------- drafts (server-side autosave) ----------------
+// Typed-but-unsubmitted text is saved to the server ~1s after typing,
+// and immediately when switching away or when the page is hidden. It is
+// restored when the employee comes back, and cleared by the server only
+// when the item is actually submitted.
+const draftTimers = {};
+const draftPending = {}; // key -> {workOrderId, kind, fields}
+const draftKey = (workOrderId, kind) => `${workOrderId || 'none'}:${kind}`;
+function queueDraft(workOrderId, kind, fields) {
+  const key = draftKey(workOrderId, kind);
+  draftPending[key] = { workOrderId, kind, fields };
+  clearTimeout(draftTimers[key]);
+  draftTimers[key] = setTimeout(() => flushDraft(key), 1000);
+}
+async function flushDraft(key) {
+  const d = draftPending[key];
+  if (!d) return;
+  delete draftPending[key];
+  try {
+    await api('/api/me/drafts', { method: 'PUT', body: { workOrderId: d.workOrderId, kind: d.kind, fields: d.fields } });
+    document.querySelectorAll(`[data-draft-status="${key}"]`).forEach((el) => { el.textContent = t('draftSaved'); });
+  } catch {}
+}
+function flushAllDrafts() {
+  Object.keys(draftPending).forEach((k) => { clearTimeout(draftTimers[k]); flushDraft(k); });
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushAllDrafts(); });
+window.addEventListener('pagehide', flushAllDrafts);
+async function fetchDraft(workOrderId, kind) {
+  try {
+    const q = new URLSearchParams({ kind });
+    if (workOrderId) q.set('workOrderId', workOrderId);
+    const r = await api('/api/me/drafts?' + q);
+    return r.drafts[0] || null;
+  } catch { return null; }
+}
+
+// ---------------- employee: work orders + field reports ----------------
+let myWos = [], myReports = [];
+let reportPhotoData = [];
+async function loadWork() {
+  const area = $('#workArea');
+  if (!area) return;
+  try {
+    const [w, r] = await Promise.all([api('/api/me/work-orders'), api('/api/me/reports')]);
+    myWos = w.workOrders; myReports = r.reports;
+  } catch { return; }
+  drawWork(area);
+  const d = await fetchDraft(null, 'report');
+  if (d && $('#repTitle')) {
+    if (!$('#repTitle').value) $('#repTitle').value = d.fields.title || '';
+    if (!$('#repBody').value) $('#repBody').value = d.fields.body || '';
+    const sel = $('#repSite'); if (sel && d.fields.siteId) sel.value = d.fields.siteId;
+  }
+}
+function drawWork(area) {
+  const active = me.activeJobSession;
+  area.innerHTML = `
+    ${active ? `<div class="card" style="border-color:var(--brand2)"><strong>${t('onTheJob')}:</strong> ${esc(active.workOrderTitle)}<br>
+      <span class="muted">${t('since')} ${fmtTime(active.since)} · </span><strong class="elapsed-live" data-start="${active.since}">${fmtElapsed(Date.now() - active.since)}</strong>
+      <div class="row"><button class="small" data-openwo="${active.workOrderId}">${t('view')}</button></div></div>` : ''}
+    <div class="card"><h3>${t('myWorkOrders')}</h3>
+      ${myWos.length ? myWos.map((w) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
+        <div><strong>${esc(w.title)}</strong> <span class="pill ${w.status}">${woStatusLabel(w.status)}</span><br>
+        <span class="muted">${esc(w.siteName)}${w.dueDate ? ` · ${t('due')} ${w.dueDate}` : ''}${w.overdue ? ` · <span class="overdue">${t('overdue')}</span>` : ''} · ${t('totalTime')}: ${w.totalHours} ${t('hours')}</span></div>
+        <div class="fix"><button class="small" data-openwo="${w.id}">${t('view')}</button></div></div>`).join('') : `<p class="muted">${t('noWorkOrders')}</p>`}
+    </div>
+    <div class="card"><h3>${t('fileReport')}</h3>
+      <label>${t('site')}</label><select id="repSite">${sites.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select>
+      <label>${t('reportTitle')}</label><input id="repTitle">
+      <label>${t('reportDetails')}</label><textarea id="repBody" rows="3"></textarea>
+      <label>${t('reportPhotos')}</label>
+      <div class="row"><button class="secondary" id="repAddPhotos">${t('addPhotos')}</button><span class="muted" id="repPhotoCount"></span></div>
+      <div id="repPhotoThumbs"></div>
+      <button class="big" id="repSubmit">${t('submitReport')}</button>
+      <p class="muted"><span data-draft-status="none:report"></span></p>
+      <p class="err" id="repErr"></p>
+    </div>
+    <div class="card"><h3>${t('myReports')}</h3>
+      ${myReports.length ? myReports.map((r) => `<div style="border-bottom:1px solid var(--line);padding:6px 0"><strong>${esc(r.title)}</strong> <span class="pill ${r.status}">${r.status === 'reviewed' ? t('reviewed') : t('submitted')}</span><br>
+        <span class="muted">${esc(r.siteName)} · ${fmtDT(r.createdAt)}</span>${r.body ? `<br>${esc(r.body)}` : ''}</div>`).join('') : `<p class="muted">${t('noReports')}</p>`}
+    </div>`;
+  area.querySelectorAll('[data-openwo]').forEach((b) => { b.onclick = () => renderEmpWo(Number(b.dataset.openwo)); });
+  const queueReportDraft = () => queueDraft(null, 'report', { title: $('#repTitle').value, body: $('#repBody').value, siteId: Number($('#repSite').value) || null });
+  $('#repTitle').oninput = queueReportDraft;
+  $('#repBody').oninput = queueReportDraft;
+  $('#repSite').onchange = queueReportDraft;
+  $('#repAddPhotos').onclick = () => {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = 'image/*'; input.multiple = true;
+    input.onchange = async () => {
+      for (const f of input.files) { if (reportPhotoData.length < 6) reportPhotoData.push(await fileToDataUrl(f)); }
+      $('#repPhotoCount').textContent = t('photosSelected', reportPhotoData.length);
+      $('#repPhotoThumbs').innerHTML = reportPhotoData.map((p) => `<img class="thumb" src="${p}">`).join('');
+    };
+    input.click();
+  };
+  $('#repSubmit').onclick = async () => {
+    const errEl = $('#repErr');
+    if (!$('#repSite').value) { errEl.textContent = t('pickSite'); return; }
+    if (!$('#repTitle').value.trim()) { errEl.textContent = t('titleRequired'); return; }
+    try {
+      await api('/api/reports', { method: 'POST', body: { siteId: Number($('#repSite').value), title: $('#repTitle').value, body: $('#repBody').value, photos: reportPhotoData, lang: uiLang } });
+      reportPhotoData = [];
+      delete draftPending[draftKey(null, 'report')];
+      toast(t('reportSubmitted'));
+      me = await api('/api/me'); drawEmployee(); loadMySchedule(); loadWork();
+    } catch (e) { errEl.textContent = e.message; }
+  };
+}
+
+// ---------------- employee: work order detail ----------------
+let woView = null; // {wo, tab, viewLang, completionPhoto, receiptPhoto}
+async function renderEmpWo(id) {
+  flushAllDrafts();
+  try {
+    const r = await api('/api/me/work-orders/' + id);
+    woView = { wo: r.workOrder, tab: 'details', viewLang: uiLang, completionPhoto: null, receiptPhoto: null };
+  } catch (e) { toast(e.message, 5000); return; }
+  drawEmpWo();
+  const cd = await fetchDraft(id, 'completion');
+  if (cd && woView && woView.wo.id === id) { const el = $('#compNote'); if (el && !el.value) el.value = cd.fields.note || ''; }
+  const rd = await fetchDraft(id, 'receipt');
+  if (rd && woView && woView.wo.id === id) {
+    if ($('#rcAmount') && !$('#rcAmount').value) $('#rcAmount').value = rd.fields.amount || '';
+    if ($('#rcVendor') && !$('#rcVendor').value) $('#rcVendor').value = rd.fields.vendor || '';
+    if ($('#rcNote') && !$('#rcNote').value) $('#rcNote').value = rd.fields.note || '';
+  }
+}
+async function refreshEmpWo(tab) {
+  const id = woView.wo.id;
+  const r = await api('/api/me/work-orders/' + id);
+  woView.wo = r.workOrder;
+  if (tab) woView.tab = tab;
+  drawEmpWo();
+}
+function drawEmpWo() {
+  const wo = woView.wo;
+  const L = woView.viewLang;
+  const tt = (k, ...a) => { const v = (STR[L] && STR[L][k]) ?? STR.en[k] ?? k; return typeof v === 'function' ? v(...a) : v; };
+  const statusLbl = tt({ open: 'open', in_progress: 'inProgress', completed: 'completed', cancelled: 'cancelled' }[wo.status] || 'open');
+  // Per-view toggle renders ONLY from stored data (English original +
+  // cached Spanish) — no network call, works offline, and never touches
+  // the saved language preference.
+  const title = L === 'es' ? (wo.titleEs || wo.titleEn) : wo.titleEn;
+  const desc = L === 'es' ? (wo.descriptionEs || wo.descriptionEn) : wo.descriptionEn;
+  const compNote = L === 'es' ? (wo.completionNote || wo.completionNoteEn) : (wo.completionNoteEn || wo.completionNote);
+  const pendingNote = L === 'es' && wo.translationPending ? `<p class="muted">⚠ ${tt('translationPending')}</p>` : '';
+  const myActiveHere = me.activeJobSession && me.activeJobSession.workOrderId === wo.id;
+  const canWork = wo.status === 'open' || wo.status === 'in_progress';
+  const tabBtn = (tab, label) => `<button data-wotab="${tab}" class="${woView.tab === tab ? 'on' : ''}">${label}</button>`;
+  let bodyHtml = '';
+  if (woView.tab === 'details') {
+    bodyHtml = `
+      ${desc ? `<label>${tt('description')}</label><p>${esc(desc)}</p>` : ''}
+      <p><span class="muted">${tt('status')}:</span> <span class="pill ${wo.status}">${statusLbl}</span>
+      <span class="muted"> · ${tt('priority')}:</span> ${tt(wo.priority)}
+      ${wo.dueDate ? `<br><span class="muted">${tt('due')}:</span> ${wo.dueDate}${wo.overdue ? ` · <span class="overdue">${tt('overdue')}</span>` : ''}` : ''}
+      <br><span class="muted">${tt('totalTime')}:</span> <strong>${wo.totalHours} ${tt('hours')}</strong>${wo.hasActiveSession ? ` (${tt('running')})` : ''}
+      <br><span class="muted">${tt('created')}:</span> ${fmtDT(wo.createdAt)}</p>
+      ${wo.status === 'completed' ? `<label>${tt('completionNote')}</label><p>${esc(compNote || '')}</p>
+        ${wo.completionPhotoUrl ? `<img class="thumb" src="${wo.completionPhotoUrl}" onclick="enlarge('${wo.completionPhotoUrl}')">` : ''}` : ''}
+      ${canWork ? `<div class="row">
+        ${wo.status === 'open' ? `<button id="woStart">${tt('start')}</button>` : ''}
+        ${myActiveHere ? `<button id="woJobOut">${tt('jobOut')}</button>` : `<button id="woJobIn">${tt('jobIn')}</button>`}
+      </div>
+      <button class="big" id="woCompleteBtn" style="background:var(--ok)">${tt('markCompleted')}</button>
+      <div id="compForm" hidden>
+        <label>${tt('completionNote')}</label><textarea id="compNote" rows="3"></textarea>
+        <label>${tt('completionPhoto')}</label>
+        <div class="row"><button class="secondary" id="compPhotoBtn">${tt('addPhotos')}</button><span id="compPhotoName" class="muted"></span></div>
+        <div class="row"><button id="compConfirm" style="background:var(--ok)">${tt('confirmCompletion')}</button><button class="secondary" id="compCancel">${tt('cancel')}</button></div>
+        <p class="muted"><span data-draft-status="${wo.id}:completion"></span></p>
+        <p class="err" id="compErr"></p>
+      </div>` : ''}`;
+  } else if (woView.tab === 'time') {
+    bodyHtml = `
+      <h4>${tt('sessions')}</h4>
+      ${wo.sessions && wo.sessions.length ? wo.sessions.map((s) => `<div style="border-bottom:1px solid var(--line);padding:5px 0">
+        <strong>${new Date(s.startAt).toLocaleDateString()}</strong> · ${fmtTime(s.startAt)} → ${s.endAt ? fmtTime(s.endAt) : tt('running')}<br>
+        <span class="muted">${s.endAt ? `${s.durationMinutes} min` : `<span class="elapsed-live" data-start="${s.startAt}">${fmtElapsed(Date.now() - s.startAt)}</span>`}${s.autoClosed ? ` · ${tt('autoClosed')}` : ''}${s.managerClosed ? ` · ${tt('managerClosed')}` : ''}${s.note ? ` · ${esc(s.note)}` : ''}</span></div>`).join('') : `<p class="muted">${tt('noSessions')}</p>`}
+      <p><strong>${tt('totalTime')}: ${wo.totalHours} ${tt('hours')}</strong></p>
+      ${canWork ? (myActiveHere ? `<button class="big" id="woJobOut">${tt('jobOut')}</button>` : `<button class="big" id="woJobIn">${tt('jobIn')}</button>`) : ''}`;
+  } else {
+    bodyHtml = `
+      ${wo.receipts && wo.receipts.length ? wo.receipts.map((r) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
+        ${r.photoUrl ? `<img class="thumb" src="${r.photoUrl}" onclick="enlarge('${r.photoUrl}')">` : '<span class="thumb"></span>'}
+        <div><strong>$${r.amount.toFixed(2)}</strong> ${esc(r.vendor || '')}<br><span class="muted">${fmtDT(r.date)}${(L === 'es' ? r.note : (r.noteEn || r.note)) ? ` · ${esc(L === 'es' ? r.note : (r.noteEn || r.note))}` : ''} · ${esc(r.creatorName)}</span></div>
+        ${r.employeeId === me.employee.id ? `<div class="fix"><button class="small danger" data-delrcpt="${r.id}">${tt('delete')}</button></div>` : ''}
+      </div>`).join('') : `<p class="muted">—</p>`}
+      <p><strong>${tt('materialsSubtotal')}: $${wo.materialsSubtotal.toFixed(2)}</strong></p>
+      ${canWork ? `<h4>${tt('addReceipt')}</h4>
+      <label>${tt('receiptPhoto')}</label>
+      <div class="row"><button class="secondary" id="rcPhotoBtn">${tt('addPhotos')}</button><span id="rcPhotoName" class="muted"></span></div>
+      <label>${tt('amount')}</label><input id="rcAmount" inputmode="decimal" type="number" step="0.01" min="0">
+      <label>${tt('vendor')}</label><input id="rcVendor">
+      <label>${tt('note')}</label><input id="rcNote">
+      <button class="big" id="rcAdd">${tt('addReceipt')}</button>
+      <p class="muted"><span data-draft-status="${wo.id}:receipt"></span></p>
+      <p class="err" id="rcErr"></p>` : ''}`;
+  }
+  app.innerHTML = `
+    <div class="card">
+      <div class="row"><div class="fix"><button class="secondary small" id="woBack">← ${tt('back')}</button></div>
+      <div style="text-align:right"><span class="muted" style="font-size:12px">EN | ES</span><br>
+      <button class="small ${L === 'en' ? '' : 'secondary'}" id="viewEn">${tt('showInEnglish')}</button>
+      <button class="small ${L === 'es' ? '' : 'secondary'}" id="viewEs">${tt('showInSpanish')}</button></div></div>
+      <h3 style="margin:8px 0 2px">${esc(title)}</h3>
+      <span class="muted">${esc(wo.siteName)}</span> <span class="pill ${wo.status}">${statusLbl}</span>
+      ${pendingNote}
+    </div>
+    <div class="tabs">${tabBtn('details', tt('details'))}${tabBtn('time', tt('time'))}${tabBtn('receipts', tt('receipts'))}</div>
+    <div class="card">${bodyHtml}</div>`;
+  $('#woBack').onclick = () => { flushAllDrafts(); woView = null; renderEmployee(); };
+  $('#viewEn').onclick = () => { woView.viewLang = 'en'; drawEmpWo(); }; // temporary, per-view only
+  $('#viewEs').onclick = () => { woView.viewLang = 'es'; drawEmpWo(); };
+  app.querySelectorAll('[data-wotab]').forEach((b) => { b.onclick = () => { flushAllDrafts(); woView.tab = b.dataset.wotab; drawEmpWo(); }; });
+  const jobIn = async () => {
+    const gps = await gpsBestEffort();
+    try { await api(`/api/me/work-orders/${wo.id}/job-in`, { method: 'POST', body: gps }); toast(tt('jobClockInOk')); me = await api('/api/me'); refreshEmpWo(); }
+    catch (e) { toast(e.message, 6000); }
+  };
+  const jobOut = async () => {
+    const gps = await gpsBestEffort();
+    try { await api(`/api/me/work-orders/${wo.id}/job-out`, { method: 'POST', body: gps }); toast(tt('jobClockOutOk')); me = await api('/api/me'); refreshEmpWo(); }
+    catch (e) { toast(e.message, 6000); }
+  };
+  const ji = $('#woJobIn'); if (ji) ji.onclick = jobIn;
+  const jo = $('#woJobOut'); if (jo) jo.onclick = jobOut;
+  const st = $('#woStart'); if (st) st.onclick = async () => {
+    try { await api(`/api/me/work-orders/${wo.id}/start`, { method: 'POST', body: {} }); toast(tt('started')); refreshEmpWo(); }
+    catch (e) { toast(e.message, 6000); }
+  };
+  const cb = $('#woCompleteBtn');
+  if (cb) cb.onclick = () => { $('#compForm').hidden = false; cb.hidden = true; };
+  const cc = $('#compCancel'); if (cc) cc.onclick = () => { $('#compForm').hidden = true; cb.hidden = false; };
+  const cn = $('#compNote');
+  if (cn) cn.oninput = () => queueDraft(wo.id, 'completion', { note: cn.value });
+  const cpb = $('#compPhotoBtn');
+  if (cpb) cpb.onclick = () => {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = 'image/*'; input.capture = 'environment';
+    input.onchange = async () => { if (input.files[0]) { woView.completionPhoto = await fileToDataUrl(input.files[0]); $('#compPhotoName').textContent = '✓'; } };
+    input.click();
+  };
+  const cf = $('#compConfirm');
+  if (cf) cf.onclick = async () => {
+    const note = $('#compNote').value.trim();
+    if (!note) { $('#compErr').textContent = tt('noteRequired'); return; }
+    try {
+      await api(`/api/me/work-orders/${wo.id}/complete`, { method: 'POST', body: { note, photo: woView.completionPhoto || undefined, lang: uiLang } });
+      delete draftPending[draftKey(wo.id, 'completion')];
+      toast(tt('woCompleted'));
+      woView = null;
+      me = await api('/api/me'); renderEmployee();
+    } catch (e) { $('#compErr').textContent = e.message; }
+  };
+  const rpb = $('#rcPhotoBtn');
+  if (rpb) rpb.onclick = () => {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = 'image/*'; input.capture = 'environment';
+    input.onchange = async () => { if (input.files[0]) { woView.receiptPhoto = await fileToDataUrl(input.files[0]); $('#rcPhotoName').textContent = '✓'; } };
+    input.click();
+  };
+  const queueRcDraft = () => queueDraft(wo.id, 'receipt', { amount: $('#rcAmount').value, vendor: $('#rcVendor').value, note: $('#rcNote').value });
+  if ($('#rcAmount')) { $('#rcAmount').oninput = queueRcDraft; $('#rcVendor').oninput = queueRcDraft; $('#rcNote').oninput = queueRcDraft; }
+  const ra = $('#rcAdd');
+  if (ra) ra.onclick = async () => {
+    const errEl = $('#rcErr');
+    const amount = Number($('#rcAmount').value);
+    if (!amount || amount <= 0) { errEl.textContent = tt('amountRequired'); return; }
+    if (!woView.receiptPhoto) { errEl.textContent = tt('receiptPhotoRequired'); return; }
+    try {
+      await api(`/api/me/work-orders/${wo.id}/receipts`, { method: 'POST', body: { amount, vendor: $('#rcVendor').value, note: $('#rcNote').value, photo: woView.receiptPhoto, lang: uiLang } });
+      delete draftPending[draftKey(wo.id, 'receipt')];
+      woView.receiptPhoto = null;
+      toast(tt('receiptAdded'));
+      refreshEmpWo('receipts');
+    } catch (e) { errEl.textContent = e.message; }
+  };
+  app.querySelectorAll('[data-delrcpt]').forEach((b) => { b.onclick = async () => {
+    try { await api(`/api/me/work-orders/${wo.id}/receipts/${b.dataset.delrcpt}`, { method: 'DELETE' }); refreshEmpWo('receipts'); }
+    catch (e) { toast(e.message, 6000); }
+  }; });
 }
 
 // ---------------- manager ----------------
@@ -217,14 +572,14 @@ window.enlarge = enlarge;
 
 async function drawBoard() {
   const body = $('#mgrBody');
-  const [board, emps, sts, alr] = await Promise.all([api('/api/manager/board'), api('/api/manager/employees'), api('/api/manager/sites'), api('/api/manager/attempts')]);
+  const [board, emps, sts, alr, reps, wos, mon] = await Promise.all([api('/api/manager/board'), api('/api/manager/employees'), api('/api/manager/sites'), api('/api/manager/attempts'), api('/api/manager/reports'), api('/api/manager/work-orders'), api('/api/manager/monitor')]);
   const empOpts = emps.employees.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('');
   const siteOpts = sts.sites.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
   body.innerHTML = `
     <div class="card"><h3>On site now</h3>
       ${board.onSite.length ? board.onSite.map((o) => `<div class="row">
         ${o.clockInPhotoUrl ? `<img class="thumb" src="${o.clockInPhotoUrl}" onclick="enlarge('${o.clockInPhotoUrl}')">` : '<span class="thumb"></span>'}
-        <div><strong>${esc(o.employee.name)}</strong> — ${STATUS_LABEL[o.status]} since ${fmtTime(o.since)}<br><span class="muted">${esc((sts.sites.find((s) => s.id === o.siteId) || {}).name || '')}</span></div>
+        <div><strong>${esc(o.employee.name)}</strong> — ${STATUS_LABEL_EN[o.status]} since ${fmtTime(o.since)}<br><span class="muted">${esc((sts.sites.find((s) => s.id === o.siteId) || {}).name || '')}</span></div>
         <div class="fix"><button class="small" data-clockout="${o.employee.id}">Clock out</button></div></div>`).join('') : '<p class="muted">Nobody is on the clock right now.</p>'}
     </div>
     <div class="card"><h3>Outside-fence attempts</h3>
@@ -238,6 +593,35 @@ async function drawBoard() {
       <p>Your private alert topic:<br><strong>${esc(alr.alertTopic)}</strong></p>
       <p class="muted">To subscribe: 1) Install the free <strong>ntfy</strong> app (App Store or Google Play). 2) Open it and tap <strong>+</strong> (“Subscribe to topic”). 3) Type the topic name above exactly and subscribe. Done — outside-fence attempts will ping this phone. Keep the topic private: anyone who knows it can read the alerts.</p>
       <div class="row"><button id="testAlert">Send test alert</button><span id="testAlertMsg"></span></div>
+    </div>
+    <div class="card"><h3>Muse monitoring</h3>
+      <p>Muse checks this app on a schedule and messages you about new reports, unfinished work orders, and unreviewed reports.</p>
+      <p>Your monitor key:<br><strong>${esc(mon.monitorKey)}</strong></p>
+      <p class="muted">Give this key to Muse to turn on monitoring. It only allows reading a summary (counts and lists) — it cannot change anything. Keep it private.</p>
+    </div>
+    <div class="card"><h3>Work Orders</h3>
+      ${wos.workOrders.length ? wos.workOrders.map((w) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
+        <div><strong>${esc(w.title)}</strong> <span class="pill ${w.status}">${w.status.replace('_', ' ')}</span><br>
+        <span class="muted">${esc(w.siteName)} · ${esc(w.assigneeName)}${w.dueDate ? ` · due ${w.dueDate}` : ''}${w.overdue ? ` · <span class="overdue">OVERDUE</span>` : ''} · ${w.totalHours} h · $${w.materialsSubtotal.toFixed(2)} materials</span></div>
+        <div class="fix"><button class="small" data-openmwo="${w.id}">Open</button></div></div>`).join('') : '<p class="muted">No work orders yet.</p>'}
+      <h4>New work order</h4>
+      <label>Title</label><input id="woTitle">
+      <label>Description</label><textarea id="woDesc" rows="2"></textarea>
+      <label>Site</label><select id="woSite">${siteOpts}</select>
+      <label>Assign to</label><select id="woEmp">${empOpts}</select>
+      <div class="row"><div><label>Due date (optional)</label><input id="woDue" type="date"></div>
+      <div><label>Priority</label><select id="woPrio"><option value="low">Low</option><option value="normal" selected>Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select></div></div>
+      <button id="woCreate">Create work order</button> <span class="err" id="woErr"></span>
+    </div>
+    <div class="card"><h3>Field reports ${reps.unreviewedCount ? `<span class="pill" style="background:#fdeec9;color:#8a6100">${reps.unreviewedCount} unreviewed</span>` : ''}</h3>
+      ${reps.reports.length ? reps.reports.map((r) => `<div style="border-bottom:1px solid var(--line);padding:7px 0">
+        <strong>${esc(r.lang === 'es' && r.titleEn ? r.titleEn : r.title)}</strong> <span class="pill ${r.status}">${r.status}</span><br>
+        <span class="muted">${esc(r.employeeName)} · ${esc(r.siteName)} · ${fmtDT(r.createdAt)}${r.translationPending ? ' · translation pending' : ''}</span>
+        <div data-report-body="${r.id}">${esc(r.lang === 'es' && r.bodyEn ? r.bodyEn : r.body || '')}</div>
+        ${r.lang === 'es' ? `<button class="small secondary" data-origreport="${r.id}">View original (Spanish)</button>` : ''}
+        ${r.photoUrls && r.photoUrls.length ? `<div>${r.photoUrls.map((u) => `<img class="thumb" src="${u}" onclick="enlarge('${u}')">`).join('')}</div>` : ''}
+        ${r.status === 'submitted' ? `<div class="row"><button class="small" data-reviewreport="${r.id}">Mark reviewed</button></div>` : ''}
+      </div>`).join('') : '<p class="muted">No field reports yet.</p>'}
     </div>
     <div class="card"><h3>Add a missed punch <span class="pill">MANAGER OVERRIDE — no photo</span></h3>
       <label>Employee</label><select id="mpEmp">${empOpts}</select>
@@ -261,6 +645,25 @@ async function drawBoard() {
     try { await api('/api/manager/test-alert', { method: 'POST' }); msg.textContent = '✓ Test alert sent — check your phone.'; }
     catch (e) { msg.textContent = '✗ ' + e.message; msg.className = 'err'; }
   };
+  $('#woCreate').onclick = async () => {
+    try {
+      await api('/api/manager/work-orders', { method: 'POST', body: { title: $('#woTitle').value, description: $('#woDesc').value, siteId: Number($('#woSite').value), assignedEmployeeId: Number($('#woEmp').value), dueDate: $('#woDue').value || undefined, priority: $('#woPrio').value } });
+      toast('Work order created ✓'); drawBoard();
+    } catch (e) { $('#woErr').textContent = e.message; }
+  };
+  body.querySelectorAll('[data-openmwo]').forEach((b) => { b.onclick = () => renderMgrWo(Number(b.dataset.openmwo)); });
+  body.querySelectorAll('[data-reviewreport]').forEach((b) => { b.onclick = async () => {
+    try { await api(`/api/manager/reports/${b.dataset.reviewreport}/review`, { method: 'POST' }); toast('Report reviewed ✓'); drawBoard(); }
+    catch (e) { toast(e.message, 6000); }
+  }; });
+  body.querySelectorAll('[data-origreport]').forEach((b) => { b.onclick = () => {
+    const r = reps.reports.find((x) => x.id === Number(b.dataset.origreport));
+    const box = body.querySelector(`[data-report-body="${r.id}"]`);
+    const showingOriginal = b.dataset.showing === 'orig';
+    box.textContent = showingOriginal ? (r.bodyEn || r.body || '') : (r.body || '');
+    b.textContent = showingOriginal ? 'View original (Spanish)' : 'View translation (English)';
+    b.dataset.showing = showingOriginal ? '' : 'orig';
+  }; });
   body.querySelectorAll('[data-clockout]').forEach((b) => { b.onclick = async () => {
     const when = prompt('Clock-out time (leave blank for now). Format: 2026-11-10 17:00', '');
     let ts;
@@ -286,6 +689,121 @@ async function drawBoard() {
       <div class="row"><button id="epSave">Save correction</button><button class="danger" id="epDel">Delete punch</button></div></div>`;
     $('#epSave').onclick = async () => { try { await api('/api/manager/punches/' + p.id, { method: 'PUT', body: { employeeId: Number($('#epEmp').value), siteId: Number($('#epSite').value), type: $('#epType').value, ts: new Date($('#epWhen').value).getTime(), note: $('#epNote').value } }); toast('Corrected ✓'); drawBoard(); } catch (e) { toast(e.message, 6000); } };
     $('#epDel').onclick = async () => { if (confirm('Delete this punch and its photo?')) { await api('/api/manager/punches/' + p.id, { method: 'DELETE' }); drawBoard(); } };
+  }; });
+}
+
+// ---------------- manager: work order detail ----------------
+let mgrWo = null; // {wo, tab}
+async function renderMgrWo(id, tab) {
+  const body = $('#mgrBody');
+  const [detail, emps, sts] = await Promise.all([api('/api/manager/work-orders/' + id), api('/api/manager/employees'), api('/api/manager/sites')]);
+  mgrWo = { wo: detail.workOrder, tab: tab || (mgrWo && mgrWo.wo.id === id ? mgrWo.tab : 'details') };
+  const wo = mgrWo.wo;
+  const tabBtn = (tb, label) => `<button data-mwotab="${tb}" class="${mgrWo.tab === tb ? 'on' : ''}" style="background:${mgrWo.tab === tb ? 'var(--brand)' : '#e8edf1'};color:${mgrWo.tab === tb ? '#fff' : 'var(--ink)'};padding:9px 12px;font-size:14px">${label}</button>`;
+  let html = '';
+  if (mgrWo.tab === 'details') {
+    html = `
+      <p><span class="muted">Status:</span> <span class="pill ${wo.status}">${wo.status.replace('_', ' ')}</span>
+      <span class="muted"> · Priority:</span> ${wo.priority}
+      ${wo.dueDate ? `<br><span class="muted">Due:</span> ${wo.dueDate}${wo.overdue ? ' · <span class="overdue">OVERDUE</span>' : ''}` : ''}
+      <br><span class="muted">Created:</span> ${fmtDT(wo.createdAt)} · <span class="muted">Job time:</span> <strong>${wo.totalHours} h</strong> · <span class="muted">Materials:</span> <strong>$${wo.materialsSubtotal.toFixed(2)}</strong></p>
+      ${wo.description ? `<label>Description</label><p>${esc(wo.description)}</p>` : ''}
+      ${wo.status === 'completed' ? `<label>Completion note${wo.completedBy ? ` — ${esc(wo.completedBy)}, ${fmtDT(wo.completedAt)}` : ''}</label><p>${esc(wo.completionNoteEn || wo.completionNote || '')}</p>
+        ${wo.completionPhotoUrl ? `<img class="thumb" src="${wo.completionPhotoUrl}" onclick="enlarge('${wo.completionPhotoUrl}')">` : ''}` : ''}
+      <div class="row"><a href="/api/manager/work-orders/${wo.id}/report.pdf"><button>Export PDF</button></a>
+      <a href="/api/manager/work-orders/${wo.id}/report.xlsx"><button>Export Excel</button></a></div>
+      <h4>Edit</h4>
+      <label>Title</label><input id="mwTitle" value="${esc(wo.titleEn)}">
+      <label>Description</label><textarea id="mwDesc" rows="2">${esc(wo.descriptionEn)}</textarea>
+      <label>Site</label><select id="mwSite">${sts.sites.map((s) => `<option value="${s.id}" ${s.id === wo.siteId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+      <label>Assign to</label><select id="mwEmp">${emps.employees.map((e) => `<option value="${e.id}" ${e.id === wo.assignedEmployeeId ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>
+      <div class="row"><div><label>Due date</label><input id="mwDue" type="date" value="${wo.dueDate || ''}"></div>
+      <div><label>Priority</label><select id="mwPrio">${['low', 'normal', 'high', 'urgent'].map((pr) => `<option ${pr === wo.priority ? 'selected' : ''}>${pr}</option>`).join('')}</select></div></div>
+      <label>Status</label><select id="mwStatus">${['open', 'in_progress', 'cancelled'].map((s2) => `<option value="${s2}" ${s2 === wo.status ? 'selected' : ''}>${s2.replace('_', ' ')}</option>`).join('')}${wo.status === 'completed' ? '<option value="completed" selected>completed</option>' : ''}</select>
+      <p class="muted">A work order can only be completed by the assigned employee, with the <strong>Mark completed</strong> button on their phone — it cannot be completed here.</p>
+      <button id="mwSave">Save changes</button> <span class="err" id="mwErr"></span>`;
+  } else if (mgrWo.tab === 'time') {
+    html = `
+      <h4>Job clock sessions</h4>
+      ${wo.sessions.length ? wo.sessions.map((s) => `<div style="border-bottom:1px solid var(--line);padding:6px 0">
+        <strong>${esc(s.employeeName)}</strong> · ${new Date(s.startAt).toLocaleDateString()} ${fmtTime(s.startAt)} → ${s.endAt ? fmtTime(s.endAt) : '<strong>running</strong>'}<br>
+        <span class="muted">${s.endAt ? `${s.durationMinutes} min` : `<span class="elapsed-live" data-start="${s.startAt}">${fmtElapsed(Date.now() - s.startAt)}</span>`}${s.autoClosed ? ' · auto-closed' : ''}${s.managerClosed ? ' · manager-closed' : ''}${s.note ? ` · ${esc(s.note)}` : ''}</span>
+        ${!s.endAt ? `<div class="row"><input type="datetime-local" id="close-${s.id}"><button class="small" data-closesess="${s.id}">Close at this time</button></div>` : ''}
+        <div class="row"><button class="small danger" data-delsess="${s.id}">Delete session</button></div>
+      </div>`).join('') : '<p class="muted">No job clock sessions yet.</p>'}
+      <p><strong>Total job time: ${wo.totalHours} hours</strong> (${wo.totalMinutes} minutes)</p>`;
+  } else if (mgrWo.tab === 'receipts') {
+    html = `
+      ${wo.receipts.length ? wo.receipts.map((r) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
+        ${r.photoUrl ? `<img class="thumb" src="${r.photoUrl}" onclick="enlarge('${r.photoUrl}')">` : '<span class="thumb"></span>'}
+        <div><strong>$${r.amount.toFixed(2)}</strong> ${esc(r.vendor || '')}<br><span class="muted">${fmtDT(r.date)}${(r.noteEn || r.note) ? ` · ${esc(r.noteEn || r.note)}` : ''} · ${esc(r.creatorName)}</span></div>
+        <div class="fix"><button class="small danger" data-delrcpt="${r.id}">Delete</button></div></div>`).join('') : '<p class="muted">No receipts yet.</p>'}
+      <p><strong>Materials subtotal: $${wo.materialsSubtotal.toFixed(2)}</strong></p>
+      <h4>Add a receipt</h4>
+      <label>Receipt photo</label>
+      <div class="row"><button class="secondary" id="mwRcPhotoBtn">Add photo</button><span id="mwRcPhotoName" class="muted"></span></div>
+      <label>Amount ($)</label><input id="mwRcAmount" inputmode="decimal" type="number" step="0.01" min="0">
+      <label>Vendor</label><input id="mwRcVendor">
+      <label>Note</label><input id="mwRcNote">
+      <button id="mwRcAdd">Add receipt</button> <span class="err" id="mwRcErr"></span>`;
+  } else {
+    const hist = await api('/api/manager/history?workOrderId=' + wo.id);
+    const fmtChange = (ch) => Object.entries(ch || {}).map(([k, v]) => `${k}: ${v.from ?? '—'} → ${v.to ?? '—'}`).join(' · ');
+    html = `
+      <h4>History — everything that happened to this work order</h4>
+      ${hist.history.length ? hist.history.map((h) => `<div style="border-bottom:1px solid var(--line);padding:6px 0">
+        <strong>${esc(h.action.replace(/_/g, ' '))}</strong> <span class="muted">· ${esc(h.entityType.replace(/_/g, ' '))} · by ${esc(h.actorName)} (${h.actorType}) · ${fmtDT(h.at)}</span>
+        ${h.changes ? `<br><span class="muted">${esc(fmtChange(h.changes))}</span>` : ''}
+        ${h.snapshot ? `<br><details><summary class="muted">Deleted record (recoverable snapshot)</summary><pre style="white-space:pre-wrap;font-size:12px">${esc(JSON.stringify(h.snapshot, null, 1))}</pre></details>` : ''}
+      </div>`).join('') : '<p class="muted">No history yet.</p>'}`;
+  }
+  body.innerHTML = `
+    <div class="row"><div class="fix"><button class="secondary small" id="mwBack">← Board</button></div>
+    <div><h3 style="margin:4px 0">${esc(wo.titleEn)}</h3><span class="muted">${esc(wo.siteName)} · assigned to ${esc(wo.assigneeName)}</span></div></div>
+    <div class="tabs" style="margin-top:10px">${tabBtn('details', 'Details')}${tabBtn('time', 'Time')}${tabBtn('receipts', 'Receipts')}${tabBtn('history', 'History')}</div>
+    <div class="card">${html}</div>`;
+  $('#mwBack').onclick = () => { mgrWo = null; drawBoard(); };
+  body.querySelectorAll('[data-mwotab]').forEach((b) => { b.onclick = () => renderMgrWo(wo.id, b.dataset.mwotab); });
+  const save = $('#mwSave');
+  if (save) save.onclick = async () => {
+    try {
+      await api('/api/manager/work-orders/' + wo.id, { method: 'PUT', body: { title: $('#mwTitle').value, description: $('#mwDesc').value, siteId: Number($('#mwSite').value), assignedEmployeeId: Number($('#mwEmp').value), dueDate: $('#mwDue').value || null, priority: $('#mwPrio').value, status: $('#mwStatus').value } });
+      toast('Work order updated ✓'); renderMgrWo(wo.id, 'details');
+    } catch (e) { $('#mwErr').textContent = e.message; }
+  };
+  body.querySelectorAll('[data-closesess]').forEach((b) => { b.onclick = async () => {
+    const v = $('#close-' + b.dataset.closesess).value;
+    if (!v) { toast('Pick the closing time first.'); return; }
+    try { await api(`/api/manager/work-orders/${wo.id}/sessions/${b.dataset.closesess}/close`, { method: 'POST', body: { endAt: new Date(v).getTime() } }); toast('Session closed ✓'); renderMgrWo(wo.id, 'time'); }
+    catch (e) { toast(e.message, 6000); }
+  }; });
+  body.querySelectorAll('[data-delsess]').forEach((b) => { b.onclick = async () => {
+    if (!confirm('Delete this job session? (It stays recoverable in History.)')) return;
+    await api(`/api/manager/work-orders/${wo.id}/sessions/${b.dataset.delsess}`, { method: 'DELETE' });
+    renderMgrWo(wo.id, 'time');
+  }; });
+  let mwRcPhoto = null;
+  const pb = $('#mwRcPhotoBtn');
+  if (pb) pb.onclick = () => {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = 'image/*';
+    input.onchange = async () => { if (input.files[0]) { mwRcPhoto = await fileToDataUrl(input.files[0]); $('#mwRcPhotoName').textContent = '✓'; } };
+    input.click();
+  };
+  const ra = $('#mwRcAdd');
+  if (ra) ra.onclick = async () => {
+    const amount = Number($('#mwRcAmount').value);
+    if (!amount || amount <= 0) { $('#mwRcErr').textContent = 'Enter the receipt amount.'; return; }
+    if (!mwRcPhoto) { $('#mwRcErr').textContent = 'Take a photo of the receipt.'; return; }
+    try {
+      await api(`/api/manager/work-orders/${wo.id}/receipts`, { method: 'POST', body: { amount, vendor: $('#mwRcVendor').value, note: $('#mwRcNote').value, photo: mwRcPhoto } });
+      toast('Receipt added ✓'); renderMgrWo(wo.id, 'receipts');
+    } catch (e) { $('#mwRcErr').textContent = e.message; }
+  };
+  body.querySelectorAll('[data-delrcpt]').forEach((b) => { b.onclick = async () => {
+    if (!confirm('Delete this receipt? (It stays recoverable in History.)')) return;
+    await api(`/api/manager/work-orders/${wo.id}/receipts/${b.dataset.delrcpt}`, { method: 'DELETE' });
+    renderMgrWo(wo.id, 'receipts');
   }; });
 }
 

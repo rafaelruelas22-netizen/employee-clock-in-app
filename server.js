@@ -10,6 +10,9 @@ const path = require('path');
 const crypto = require('crypto');
 const { Store } = require('./lib/store');
 const { payPeriodReport, computeHours, localDateKey, round2 } = require('./lib/hours');
+const { buildPdf } = require('./lib/pdf');
+const { buildXlsx } = require('./lib/xlsx');
+const { translateText } = require('./lib/translate');
 
 // ---------- config ----------
 function loadDotEnv() {
@@ -106,7 +109,7 @@ const TRANSITIONS = {
   on_lunch: ['lunch_end'], on_break: ['break_end'],
 };
 
-const pubEmployee = (e) => ({ id: e.id, name: e.name, role: e.role || '', active: e.active, hasPin: !!e.pinHash });
+const pubEmployee = (e) => ({ id: e.id, name: e.name, role: e.role || '', active: e.active, hasPin: !!e.pinHash, lang: e.lang || 'en' });
 const pubSite = (s) => ({ ...s });
 const pubPunch = (p) => ({
   ...p,
@@ -213,6 +216,355 @@ const pubAttempt = (a) => ({
   photoUrl: a.photoFile ? `/api/photos/${a.photoFile}` : null,
 });
 
+// ---------- field reports, work orders, job clock, receipts ----------
+// Monitor key: generated once and persisted in settings (same pattern as
+// the ntfy topic). Manager-only — it is never exposed on employee/public
+// endpoints, only in the Manager view and to Muse's scheduled checks.
+function monitorKey() {
+  if (!db.settings.monitorKey) {
+    db.settings.monitorKey = 'monitor-' + crypto.randomBytes(12).toString('hex');
+    store.save();
+  }
+  return db.settings.monitorKey;
+}
+monitorKey(); // generate + persist on first start
+
+const empName = (id) => (db.employees.find((e) => e.id === id) || {}).name || '(removed)';
+const siteName = (id) => (db.sites.find((s) => s.id === id) || {}).name || '(removed)';
+const photoUrl = (f) => (f ? `/api/photos/${f}` : null);
+const money2 = (n) => Math.round(n * 100) / 100;
+function savePhotoData(idTag, dataUrl) {
+  if (!dataUrl) return null;
+  return savePhoto(idTag, String(dataUrl).replace(/^data:image\/\w+;base64,/, ''));
+}
+function fmtDateTime(ts) {
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: TIMEZONE, year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+  }).format(new Date(ts));
+}
+function fmtClock(ts) {
+  return new Intl.DateTimeFormat('en-US', { timeZone: TIMEZONE, hour: 'numeric', minute: '2-digit' }).format(new Date(ts));
+}
+
+const pubReport = (r) => ({
+  id: r.id, employeeId: r.employeeId, employeeName: r.employeeName,
+  siteId: r.siteId, siteName: r.siteName, title: r.title, body: r.body,
+  lang: r.lang || 'en', titleEn: r.titleEn || null, bodyEn: r.bodyEn || null,
+  translationPending: !!r.translationPending,
+  photoUrls: (r.photoFiles || []).map(photoUrl), status: r.status,
+  createdAt: r.createdAt, reviewedAt: r.reviewedAt || null,
+});
+
+function sessionsFor(woId) {
+  return db.jobSessions.filter((s) => s.workOrderId === woId).sort((a, b) => a.startAt - b.startAt);
+}
+// Total job time for invoicing: closed sessions, plus the live elapsed
+// time of a still-running session (flagged via hasActive).
+function woTimeTotals(woId, now = Date.now()) {
+  let closedMs = 0, active = null;
+  for (const s of sessionsFor(woId)) {
+    if (s.endAt) closedMs += Math.max(0, s.endAt - s.startAt); else active = s;
+  }
+  const activeMs = active ? Math.max(0, now - active.startAt) : 0;
+  return {
+    closedMinutes: Math.round(closedMs / 60000),
+    totalMinutes: Math.round((closedMs + activeMs) / 60000),
+    totalHours: round2((closedMs + activeMs) / 3600000),
+    hasActive: !!active, activeSessionId: active ? active.id : null,
+  };
+}
+function receiptsFor(woId) {
+  return db.receipts.filter((r) => r.workOrderId === woId).sort((a, b) => a.date - b.date);
+}
+function materialsSubtotal(woId) {
+  return money2(receiptsFor(woId).reduce((a, r) => a + r.amount, 0));
+}
+function isOverdue(wo) {
+  return !!wo.dueDate && wo.dueDate < localDateKey(Date.now(), TIMEZONE)
+    && wo.status !== 'completed' && wo.status !== 'cancelled';
+}
+const pubSession = (s) => ({
+  id: s.id, workOrderId: s.workOrderId, employeeId: s.employeeId, employeeName: empName(s.employeeId),
+  startAt: s.startAt, endAt: s.endAt || null, note: s.note || '',
+  startLat: s.startLat ?? null, startLng: s.startLng ?? null,
+  endLat: s.endLat ?? null, endLng: s.endLng ?? null,
+  autoClosed: !!s.autoClosed, managerClosed: !!s.managerClosed,
+  durationMinutes: s.endAt ? Math.round((s.endAt - s.startAt) / 60000) : null,
+});
+const pubReceipt = (r) => ({
+  id: r.id, workOrderId: r.workOrderId, employeeId: r.employeeId, creatorName: r.byManager ? 'Manager' : empName(r.employeeId),
+  amount: r.amount, vendor: r.vendor || '', note: r.note || '',
+  noteEn: r.noteEn || null, notePending: !!r.notePending, date: r.date,
+  photoUrl: photoUrl(r.photoFile), createdAt: r.createdAt,
+});
+function pubWorkOrder(wo, detail = false, lang = 'en') {
+  const totals = woTimeTotals(wo.id);
+  const es = lang === 'es';
+  const out = {
+    id: wo.id, siteId: wo.siteId, siteName: siteName(wo.siteId),
+    // ES viewers get the cached Spanish title/description (generated on
+    // create/edit — never translated per view); English originals ride
+    // along as titleEn/descriptionEn.
+    title: es ? (wo.titleEs || wo.title) : wo.title,
+    titleEn: wo.title, titleEs: wo.titleEs || null,
+    description: es ? (wo.descriptionEs || wo.description || '') : (wo.description || ''),
+    descriptionEn: wo.description || '', descriptionEs: wo.descriptionEs || null,
+    translationPending: !!wo.translationPending,
+    assignedEmployeeId: wo.assignedEmployeeId, assigneeName: empName(wo.assignedEmployeeId),
+    dueDate: wo.dueDate || null, priority: wo.priority, status: wo.status,
+    createdAt: wo.createdAt, completedAt: wo.completedAt || null,
+    completedBy: wo.completedBy ? empName(wo.completedBy) : null,
+    completionNote: wo.completionNote || '',
+    completionNoteEn: wo.completionNoteEn || null,
+    completionPhotoUrl: photoUrl(wo.completionPhotoFile),
+    overdue: isOverdue(wo),
+    totalMinutes: totals.totalMinutes, closedMinutes: totals.closedMinutes,
+    totalHours: totals.totalHours, hasActiveSession: totals.hasActive,
+    activeSessionId: totals.activeSessionId,
+    materialsSubtotal: materialsSubtotal(wo.id),
+  };
+  if (detail) {
+    out.sessions = sessionsFor(wo.id).map(pubSession);
+    out.receipts = receiptsFor(wo.id).map(pubReceipt);
+  }
+  return out;
+}
+function activeSessionFor(employeeId) {
+  return db.jobSessions.find((s) => s.employeeId === employeeId && !s.endAt) || null;
+}
+// Shared by the employee and manager receipt routes. Returns {receipt}
+// or {error}. Amount must be a number > 0; the photo is required.
+// creatorId is the employee id, or null when the manager adds it.
+function addReceipt(wo, creatorId, b) {
+  const amount = Number(b.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return { error: 'Receipt amount must be a number greater than zero.' };
+  if (!b.photo) return { error: 'A photo of the receipt is required.' };
+  const receipt = {
+    id: store.id(), workOrderId: wo.id, employeeId: creatorId, byManager: creatorId == null,
+    amount: money2(amount), vendor: String(b.vendor || ''), note: String(b.note || ''),
+    noteEn: null, notePending: false,
+    date: b.date ? Number(b.date) : Date.now(), photoFile: null, createdAt: Date.now(),
+  };
+  if (!Number.isFinite(receipt.date)) receipt.date = Date.now();
+  receipt.photoFile = savePhotoData('rcpt-' + receipt.id, b.photo);
+  if (!receipt.photoFile) return { error: "That receipt photo couldn't be read — please retake it." };
+  db.receipts.push(receipt);
+  return { receipt };
+}
+// Receipt notes written in Spanish get an English translation stored
+// alongside (original preserved). Failure marks notePending for retry.
+async function maybeTranslateReceiptNote(receipt, b) {
+  if (b && b.lang === 'es' && receipt.note) {
+    const en = await translateCached(receipt.note, 'es', 'en');
+    if (en) receipt.noteEn = en; else receipt.notePending = true;
+  }
+}
+function deleteReceipt(receipt) {
+  if (receipt.photoFile) { try { fs.unlinkSync(path.join(store.photosDir, receipt.photoFile)); } catch {} }
+  db.receipts = db.receipts.filter((r) => r.id !== receipt.id);
+}
+
+// ---------- drafts (autosaved, unsubmitted form data) ----------
+// A draft never changes any status; it is cleared only when the item it
+// belongs to is actually submitted.
+const pubDraft = (d) => ({ id: d.id, workOrderId: d.workOrderId, kind: d.kind, fields: d.fields, updatedAt: d.updatedAt });
+function clearDraft(employeeId, workOrderId, kind) {
+  db.drafts = db.drafts.filter((d) => !(d.employeeId === employeeId && d.workOrderId === workOrderId && d.kind === kind));
+}
+
+// ---------- history / audit log (manager-only, append-only) ----------
+// Every mutation to work orders, reports, job sessions and receipts is
+// recorded. Draft saves are deliberately NOT logged (too noisy). There
+// is no API route that edits or deletes history entries.
+function logHistory({ actorType, actorId, actorName, entityType, entityId, workOrderId = null, entityTitle = '', action, changes = null, snapshot = null }) {
+  db.history.push({
+    id: store.id(), seq: store.nextSeq(), at: Date.now(),
+    actorType, actorId, actorName, entityType, entityId,
+    workOrderId, entityTitle, action, changes, snapshot,
+  });
+}
+const mgrActor = { actorType: 'manager', actorId: null, actorName: 'Manager' };
+const empActor = (emp) => ({ actorType: 'employee', actorId: emp.id, actorName: emp.name });
+
+// ---------- translation (EN<->ES), cached in the store ----------
+// Translations persist on the records themselves (titleEs, bodyEn, …)
+// plus a bounded shared cache in settings, so the free translation
+// service is called once per text, never per view. A null result means
+// "service unavailable": the caller keeps the original text and marks
+// the record translationPending for a lazy retry.
+async function translateCached(text, from, to) {
+  const clean = String(text || '').trim();
+  if (!clean) return '';
+  if (from === to) return clean;
+  const key = sha(from + '|' + to + '|' + clean);
+  const cache = db.settings.trCache || (db.settings.trCache = {});
+  if (cache[key]) return cache[key];
+  const out = await translateText(clean, from, to);
+  if (out) {
+    cache[key] = out;
+    const keys = Object.keys(cache);
+    if (keys.length > 300) delete cache[keys[0]];
+    store.save();
+  }
+  return out;
+}
+// Work order title/description EN->ES, generated on create/edit.
+async function translateWorkOrder(wo) {
+  const [t, d] = await Promise.all([
+    translateCached(wo.title, 'en', 'es'),
+    wo.description ? translateCached(wo.description, 'en', 'es') : Promise.resolve(''),
+  ]);
+  if (t) { wo.titleEs = t; wo.descriptionEs = d || ''; wo.translationPending = false; }
+  else { wo.translationPending = true; }
+  store.save();
+}
+const woTrInFlight = new Set();
+function retryWorkOrderTranslation(wo) {
+  if (!wo.translationPending || woTrInFlight.has(wo.id)) return;
+  woTrInFlight.add(wo.id);
+  translateWorkOrder(wo).catch(() => {}).finally(() => woTrInFlight.delete(wo.id));
+}
+// Report title/body ES->EN (canonical text for the manager).
+async function translateReport(r) {
+  const [te, be] = await Promise.all([
+    translateCached(r.title, 'es', 'en'),
+    r.body ? translateCached(r.body, 'es', 'en') : Promise.resolve(''),
+  ]);
+  if (te) { r.titleEn = te; r.bodyEn = be || ''; r.translationPending = false; }
+  else { r.translationPending = true; }
+  store.save();
+}
+const repTrInFlight = new Set();
+function retryReportTranslation(r) {
+  if (r.lang !== 'es' || !r.translationPending || repTrInFlight.has(r.id)) return;
+  repTrInFlight.add(r.id);
+  translateReport(r).catch(() => {}).finally(() => repTrInFlight.delete(r.id));
+}
+// Completion-note / receipt-note ES->EN retries, run on manager views.
+function retryNoteTranslations(wo) {
+  if (wo.completionNotePending && wo.completionNote) {
+    translateCached(wo.completionNote, 'es', 'en').then((out) => {
+      if (out) { wo.completionNoteEn = out; wo.completionNotePending = false; store.save(); }
+    }).catch(() => {});
+  }
+  for (const r of receiptsFor(wo.id)) {
+    if (r.notePending && r.note) {
+      translateCached(r.note, 'es', 'en').then((out) => {
+        if (out) { r.noteEn = out; r.notePending = false; store.save(); }
+      }).catch(() => {});
+    }
+  }
+}
+
+// ---------- work order report exports (PDF / Excel) ----------
+function wrapText(text, width) {
+  const out = [];
+  for (const para of String(text || '').split('\n')) {
+    let line = '';
+    for (const word of para.split(/\s+/)) {
+      if (!word) continue;
+      if ((line + ' ' + word).trim().length > width) { if (line) out.push(line); line = word; }
+      else line = line ? line + ' ' + word : word;
+    }
+    out.push(line);
+  }
+  return out.length ? out : [''];
+}
+function buildWorkOrderPdf(wo) {
+  const totals = woTimeTotals(wo.id);
+  const subtotal = materialsSubtotal(wo.id);
+  const L = [];
+  const add = (text, font = 'F1', size = 11) => L.push({ text, font, size });
+  add(`Work Order #${wo.id}`, 'F1', 17);
+  add(wo.title, 'F1', 14);
+  add('');
+  add(`Site: ${siteName(wo.siteId)}`);
+  add(`Status: ${wo.status}    Priority: ${wo.priority}`);
+  add(`Assigned to: ${empName(wo.assignedEmployeeId)}`);
+  add(`Created: ${fmtDateTime(wo.createdAt)}`);
+  add(`Due: ${wo.dueDate || '(none)'}`);
+  if (wo.completedAt) add(`Completed: ${fmtDateTime(wo.completedAt)} by ${wo.completedBy ? empName(wo.completedBy) : ''}`);
+  add('');
+  add('DESCRIPTION', 'F1', 12);
+  for (const line of wrapText(wo.description || '(none)', 88)) add(line);
+  if (wo.completionNote) {
+    add('');
+    add('COMPLETION NOTE', 'F1', 12);
+    for (const line of wrapText(wo.completionNoteEn || wo.completionNote, 88)) add(line);
+  }
+  add('');
+  add('TIME LOG (job clock)', 'F1', 12);
+  add(`${'Date'.padEnd(12)}${'In'.padEnd(10)}${'Out'.padEnd(10)}${'Duration'.padEnd(11)}Notes`, 'F2', 9.5);
+  for (const s of sessionsFor(wo.id)) {
+    const dur = s.endAt ? (round2((s.endAt - s.startAt) / 3600000)).toFixed(2) + ' h'
+      : (round2((Date.now() - s.startAt) / 3600000)).toFixed(2) + ' h*';
+    const flags = [s.autoClosed ? 'auto-closed' : '', s.managerClosed ? 'manager-closed' : '', s.note || ''].filter(Boolean).join(' ');
+    add(`${localDateKey(s.startAt, TIMEZONE).padEnd(12)}${fmtClock(s.startAt).padEnd(10)}${(s.endAt ? fmtClock(s.endAt) : 'active').padEnd(10)}${dur.padEnd(11)}${flags}`, 'F2', 9.5);
+  }
+  if (totals.hasActive) add('* includes a session still running, counted up to now', 'F1', 9);
+  add(`TOTAL JOB TIME: ${totals.totalHours.toFixed(2)} hours (${totals.totalMinutes} minutes)`, 'F1', 12);
+  add('');
+  add('RECEIPTS / MATERIALS', 'F1', 12);
+  add(`${'Date'.padEnd(12)}${'Vendor'.padEnd(24)}${'Amount'.padEnd(11)}Note`, 'F2', 9.5);
+  for (const r of receiptsFor(wo.id)) {
+    add(`${localDateKey(r.date, TIMEZONE).padEnd(12)}${(r.vendor || '').slice(0, 22).padEnd(24)}$${r.amount.toFixed(2).padEnd(10)}${r.noteEn || r.note || ''}`, 'F2', 9.5);
+  }
+  add(`MATERIALS SUBTOTAL: $${subtotal.toFixed(2)}`, 'F1', 12);
+  const images = [];
+  for (const r of receiptsFor(wo.id)) {
+    if (r.photoFile && r.photoFile.endsWith('.jpg')) {
+      const f = path.join(store.photosDir, r.photoFile);
+      if (fs.existsSync(f)) images.push({ buf: fs.readFileSync(f), caption: `Receipt — ${r.vendor || 'materials'} $${r.amount.toFixed(2)} (${localDateKey(r.date, TIMEZONE)})` });
+    }
+  }
+  if (wo.completionPhotoFile && wo.completionPhotoFile.endsWith('.jpg')) {
+    const f = path.join(store.photosDir, wo.completionPhotoFile);
+    if (fs.existsSync(f)) images.push({ buf: fs.readFileSync(f), caption: 'Completion photo' });
+  }
+  return buildPdf(L, images);
+}
+function buildWorkOrderXlsx(wo) {
+  const totals = woTimeTotals(wo.id);
+  const subtotal = materialsSubtotal(wo.id);
+  const summary = [
+    ['Work Order', `#${wo.id}`],
+    ['Title', wo.title],
+    ['Site', siteName(wo.siteId)],
+    ['Status', wo.status],
+    ['Priority', wo.priority],
+    ['Assigned To', empName(wo.assignedEmployeeId)],
+    ['Created', fmtDateTime(wo.createdAt)],
+    ['Due Date', wo.dueDate || ''],
+    ['Completed', wo.completedAt ? fmtDateTime(wo.completedAt) : ''],
+    ['Completed By', wo.completedBy ? empName(wo.completedBy) : ''],
+    ['Description', wo.description || ''],
+    ['Completion Note', wo.completionNoteEn || wo.completionNote || ''],
+    ['Total Job Hours', totals.totalHours],
+    ['Total Job Minutes', totals.totalMinutes],
+    ['Materials Subtotal ($)', subtotal],
+  ];
+  const timeLog = [['Date', 'Clock In', 'Clock Out', 'Duration (hours)', 'Auto-closed', 'Manager-closed', 'Note', 'Employee']];
+  for (const s of sessionsFor(wo.id)) {
+    timeLog.push([
+      localDateKey(s.startAt, TIMEZONE), fmtClock(s.startAt),
+      s.endAt ? fmtClock(s.endAt) : '(still running)',
+      round2(((s.endAt || Date.now()) - s.startAt) / 3600000),
+      s.autoClosed ? 'yes' : '', s.managerClosed ? 'yes' : '', s.note || '', empName(s.employeeId),
+    ]);
+  }
+  timeLog.push(['TOTAL', '', '', totals.totalHours, '', '', totals.hasActive ? 'includes a session still running' : '', '']);
+  const receipts = [['Date', 'Vendor', 'Amount ($)', 'Note', 'Added By']];
+  for (const r of receiptsFor(wo.id)) {
+    receipts.push([localDateKey(r.date, TIMEZONE), r.vendor || '', r.amount, r.noteEn || r.note || '', r.byManager ? 'Manager' : empName(r.employeeId)]);
+  }
+  receipts.push(['', 'SUBTOTAL', subtotal, '', '']);
+  return buildXlsx([
+    { name: 'Summary', rows: summary },
+    { name: 'Time Log', rows: timeLog },
+    { name: 'Receipts', rows: receipts },
+  ]);
+}
+
 // ---------- http plumbing ----------
 function send(res, code, obj, headers = {}) {
   const body = typeof obj === 'string' || Buffer.isBuffer(obj) ? obj : JSON.stringify(obj);
@@ -270,11 +622,11 @@ async function handle(req, res) {
     const deviceToken = newToken();
     emp.deviceTokens.push({ hash: sha(deviceToken), createdAt: Date.now() });
     store.save();
-    return ok(res, { employee: { id: emp.id, name: emp.name, role: emp.role || '', hasPin: !!emp.pinHash }, deviceToken });
+    return ok(res, { employee: { id: emp.id, name: emp.name, role: emp.role || '', hasPin: !!emp.pinHash, lang: emp.lang || 'en' }, deviceToken });
   }
 
   // ----- employee endpoints (device token) -----
-  if (p.startsWith('/api/me') || p === '/api/punch' || p === '/api/sites' || p === '/api/resolve-tag') {
+  if (p.startsWith('/api/me') || p === '/api/punch' || p === '/api/sites' || p === '/api/resolve-tag' || p === '/api/reports') {
     const emp = deviceEmployee(req);
     if (!emp) return err(res, 401, 'This phone is not linked yet.');
     if (p === '/api/sites') return ok(res, { sites: db.sites.filter((s) => s.active).map(pubSite) });
@@ -288,7 +640,20 @@ async function handle(req, res) {
       const mine = db.punches.filter((x) => x.employeeId === emp.id)
         .filter((x) => localDateKey(x.ts, TIMEZONE) === today)
         .sort((a, b) => a.seq - b.seq).map(pubPunch);
-      return ok(res, { employee: { id: emp.id, name: emp.name, role: emp.role || '', hasPin: !!emp.pinHash }, status: st.status, statusSince: st.since, siteId: st.siteId, todaysPunches: mine });
+      const active = activeSessionFor(emp.id);
+      const activeWo = active ? db.workOrders.find((w) => w.id === active.workOrderId) : null;
+      return ok(res, {
+        employee: { id: emp.id, name: emp.name, role: emp.role || '', hasPin: !!emp.pinHash, lang: emp.lang || 'en' },
+        status: st.status, statusSince: st.since, siteId: st.siteId, todaysPunches: mine,
+        activeJobSession: active ? { id: active.id, workOrderId: active.workOrderId, workOrderTitle: activeWo ? activeWo.title : '(removed)', since: active.startAt } : null,
+      });
+    }
+    if (p === '/api/me/lang' && method === 'PUT') {
+      const b = await readBody(req);
+      if (!['en', 'es'].includes(b.lang)) return err(res, 400, 'Language must be "en" or "es".');
+      emp.lang = b.lang; // persisted on the employee record (per device/employee)
+      store.save();
+      return ok(res, { lang: emp.lang });
     }
     if (p === '/api/me/schedule') {
       const from = url.searchParams.get('from'), to = url.searchParams.get('to');
@@ -322,6 +687,207 @@ async function handle(req, res) {
       store.save();
       return ok(res, { punch: pubPunch(punch), status: statusOf(emp.id).status });
     }
+    // ----- field reports (employee) -----
+    if (p === '/api/reports' && method === 'POST') {
+      const b = await readBody(req);
+      const site = db.sites.find((s) => s.id === Number(b.siteId) && s.active);
+      if (!site) return err(res, 400, 'Pick a job site for the report.');
+      if (!b.title || !String(b.title).trim()) return err(res, 400, 'Give the report a title.');
+      const report = {
+        id: store.id(), seq: store.nextSeq(), employeeId: emp.id, employeeName: emp.name,
+        siteId: site.id, siteName: site.name, title: String(b.title).trim(),
+        body: String(b.body || ''), photoFiles: [], status: 'submitted',
+        lang: b.lang === 'es' ? 'es' : 'en', titleEn: null, bodyEn: null, translationPending: false,
+        createdAt: Date.now(), reviewedAt: null,
+      };
+      const photos = Array.isArray(b.photos) ? b.photos.slice(0, 6) : [];
+      photos.forEach((ph, i) => {
+        const f = savePhotoData(`${report.id}-${i}`, ph);
+        if (f) report.photoFiles.push(f);
+      });
+      if (report.lang === 'es') {
+        // The Spanish original is preserved as-is; the English
+        // translation becomes the canonical text the manager reads.
+        // A translation outage never blocks the submit — the report is
+        // saved with translationPending and retried lazily.
+        const [te, be] = await Promise.all([
+          translateCached(report.title, 'es', 'en'),
+          report.body ? translateCached(report.body, 'es', 'en') : Promise.resolve(''),
+        ]);
+        if (te) { report.titleEn = te; report.bodyEn = be || ''; }
+        else report.translationPending = true;
+      }
+      db.reports.push(report);
+      clearDraft(emp.id, null, 'report'); // submitting clears the autosaved report draft
+      logHistory({ ...empActor(emp), entityType: 'report', entityId: report.id, entityTitle: report.title, action: 'report_submitted' });
+      store.save();
+      postNtfy(`${emp.name} filed a report at ${site.name}: ${report.title}`, 'New field report').catch(() => {});
+      return ok(res, { report: pubReport(report) });
+    }
+    if (p === '/api/me/reports' && method === 'GET') {
+      const mine = db.reports.filter((r) => r.employeeId === emp.id)
+        .sort((a, b) => b.seq - a.seq).map(pubReport);
+      return ok(res, { reports: mine });
+    }
+    // ----- drafts (employee): autosaved unsubmitted form data -----
+    if (p === '/api/me/drafts' && method === 'GET') {
+      const woId = url.searchParams.get('workOrderId');
+      const kind = url.searchParams.get('kind');
+      let rows = db.drafts.filter((d) => d.employeeId === emp.id);
+      if (woId) rows = rows.filter((d) => d.workOrderId === Number(woId));
+      if (kind) rows = rows.filter((d) => d.kind === kind);
+      return ok(res, { drafts: rows.map(pubDraft) });
+    }
+    if (p === '/api/me/drafts' && method === 'PUT') {
+      const b = await readBody(req);
+      if (!['completion', 'receipt', 'report'].includes(b.kind)) return err(res, 400, 'Bad draft kind.');
+      if (!b.fields || typeof b.fields !== 'object' || Array.isArray(b.fields)) return err(res, 400, 'Draft fields must be an object.');
+      if (JSON.stringify(b.fields).length > 20000) return err(res, 400, 'Draft is too large.');
+      const woId = b.workOrderId ? Number(b.workOrderId) : null;
+      if (woId) {
+        const wo = db.workOrders.find((w) => w.id === woId);
+        if (!wo || wo.assignedEmployeeId !== emp.id) return err(res, 404, 'No such work order.');
+      }
+      let d = db.drafts.find((x) => x.employeeId === emp.id && x.workOrderId === woId && x.kind === b.kind);
+      if (!d) { d = { id: store.id(), employeeId: emp.id, workOrderId: woId, kind: b.kind, fields: {}, updatedAt: 0 }; db.drafts.push(d); }
+      d.fields = b.fields;
+      d.updatedAt = Date.now();
+      store.save(); // NOTE: draft saves are deliberately NOT written to history
+      return ok(res, { draft: pubDraft(d) });
+    }
+    if (p === '/api/me/drafts' && method === 'DELETE') {
+      const woId = url.searchParams.get('workOrderId') ? Number(url.searchParams.get('workOrderId')) : null;
+      const kind = url.searchParams.get('kind');
+      db.drafts = db.drafts.filter((d) => !(d.employeeId === emp.id && d.workOrderId === woId && d.kind === kind));
+      store.save();
+      return ok(res, { ok: true });
+    }
+    // ----- work orders (employee) -----
+    if (p === '/api/me/work-orders' && method === 'GET') {
+      const mine = db.workOrders.filter((w) => w.assignedEmployeeId === emp.id)
+        .sort((a, b) => b.seq - a.seq).map((w) => pubWorkOrder(w, false, emp.lang));
+      return ok(res, { workOrders: mine });
+    }
+    const myWoRcpt = p.match(/^\/api\/me\/work-orders\/(\d+)\/receipts\/(\d+)$/);
+    if (myWoRcpt && method === 'DELETE') {
+      const receipt = db.receipts.find((r) => r.id === Number(myWoRcpt[2]) && r.workOrderId === Number(myWoRcpt[1]));
+      if (!receipt) return err(res, 404, 'No such receipt.');
+      if (receipt.employeeId !== emp.id) return err(res, 403, 'You can only delete receipts you added.');
+      const snap = { ...receipt };
+      deleteReceipt(receipt);
+      const woForSnap = db.workOrders.find((w) => w.id === snap.workOrderId);
+      logHistory({ ...empActor(emp), entityType: 'receipt', entityId: snap.id, workOrderId: snap.workOrderId, entityTitle: woForSnap ? woForSnap.title : '', action: 'receipt_deleted', snapshot: snap });
+      store.save();
+      const wo = db.workOrders.find((w) => w.id === Number(myWoRcpt[1]));
+      return ok(res, { ok: true, workOrder: wo ? pubWorkOrder(wo, true, emp.lang) : null });
+    }
+    const myWoNewRcpt = p.match(/^\/api\/me\/work-orders\/(\d+)\/receipts$/);
+    if (myWoNewRcpt && method === 'POST') {
+      const wo = db.workOrders.find((w) => w.id === Number(myWoNewRcpt[1]));
+      if (!wo || wo.assignedEmployeeId !== emp.id) return err(res, 404, 'No such work order.');
+      const b = await readBody(req);
+      const { receipt, error } = addReceipt(wo, emp.id, b);
+      if (error) return err(res, 400, error);
+      await maybeTranslateReceiptNote(receipt, b);
+      clearDraft(emp.id, wo.id, 'receipt'); // submitting clears the autosaved receipt draft
+      logHistory({ ...empActor(emp), entityType: 'receipt', entityId: receipt.id, workOrderId: wo.id, entityTitle: wo.title, action: 'receipt_added', changes: { amount: { from: null, to: receipt.amount }, vendor: { from: null, to: receipt.vendor } } });
+      store.save();
+      return ok(res, { receipt: pubReceipt(receipt), workOrder: pubWorkOrder(wo, true, emp.lang) });
+    }
+    const myWoAction = p.match(/^\/api\/me\/work-orders\/(\d+)\/(start|complete|job-in|job-out)$/);
+    if (myWoAction && method === 'POST') {
+      const wo = db.workOrders.find((w) => w.id === Number(myWoAction[1]));
+      if (!wo || wo.assignedEmployeeId !== emp.id) return err(res, 404, 'No such work order.');
+      const action = myWoAction[2];
+      const b = await readBody(req);
+      if (action === 'start') {
+        if (wo.status === 'completed' || wo.status === 'cancelled') return err(res, 409, `That work order is ${wo.status}.`);
+        const fromStatus = wo.status;
+        wo.status = 'in_progress';
+        if (fromStatus !== 'in_progress') {
+          logHistory({ ...empActor(emp), entityType: 'work_order', entityId: wo.id, workOrderId: wo.id, entityTitle: wo.title, action: 'status_changed', changes: { status: { from: fromStatus, to: 'in_progress' } } });
+        }
+        store.save();
+        return ok(res, { workOrder: pubWorkOrder(wo, true, emp.lang) });
+      }
+      if (action === 'job-in') {
+        // Job clock is deliberately NOT geofence-blocked: travel time
+        // counts. GPS is recorded when the phone provides it.
+        if (wo.status !== 'open' && wo.status !== 'in_progress') return err(res, 409, `That work order is ${wo.status} — the job clock is closed for it.`);
+        const now = Date.now();
+        const prev = activeSessionFor(emp.id);
+        if (prev) { // one active job session per employee — auto-close the previous one
+          prev.endAt = now; prev.autoClosed = true;
+          const prevWo = db.workOrders.find((w) => w.id === prev.workOrderId);
+          logHistory({ ...empActor(emp), entityType: 'job_session', entityId: prev.id, workOrderId: prev.workOrderId, entityTitle: prevWo ? prevWo.title : '', action: 'session_ended', changes: { endAt: { from: null, to: now }, autoClosed: { from: false, to: true } } });
+        }
+        const s = {
+          id: store.id(), workOrderId: wo.id, employeeId: emp.id,
+          startAt: now, endAt: null, note: '',
+          startLat: typeof b.lat === 'number' ? b.lat : null,
+          startLng: typeof b.lng === 'number' ? b.lng : null,
+          endLat: null, endLng: null, autoClosed: false, managerClosed: false,
+        };
+        db.jobSessions.push(s);
+        logHistory({ ...empActor(emp), entityType: 'job_session', entityId: s.id, workOrderId: wo.id, entityTitle: wo.title, action: 'session_started' });
+        if (wo.status === 'open') {
+          wo.status = 'in_progress';
+          logHistory({ ...empActor(emp), entityType: 'work_order', entityId: wo.id, workOrderId: wo.id, entityTitle: wo.title, action: 'status_changed', changes: { status: { from: 'open', to: 'in_progress' } } });
+        }
+        store.save();
+        return ok(res, { session: pubSession(s), autoClosedSessionId: prev ? prev.id : null, workOrder: pubWorkOrder(wo, true, emp.lang) });
+      }
+      if (action === 'job-out') {
+        const s = db.jobSessions.find((x) => x.workOrderId === wo.id && x.employeeId === emp.id && !x.endAt);
+        if (!s) return err(res, 409, 'You have no running job clock on this work order.');
+        s.endAt = Date.now();
+        if (b.note) s.note = String(b.note);
+        if (typeof b.lat === 'number') s.endLat = b.lat;
+        if (typeof b.lng === 'number') s.endLng = b.lng;
+        // NOTE: job clock-out ends the session ONLY — it never completes
+        // the work order. Completion is the explicit Mark completed action.
+        logHistory({ ...empActor(emp), entityType: 'job_session', entityId: s.id, workOrderId: wo.id, entityTitle: wo.title, action: 'session_ended', changes: { endAt: { from: null, to: s.endAt } } });
+        store.save();
+        return ok(res, { session: pubSession(s), workOrder: pubWorkOrder(wo, true, emp.lang) });
+      }
+      if (action === 'complete') {
+        if (wo.status !== 'open' && wo.status !== 'in_progress') return err(res, 409, `That work order is already ${wo.status}.`);
+        if (!b.note || !String(b.note).trim()) return err(res, 400, 'A completion note is required.');
+        let photoFile = null;
+        if (b.photo) {
+          photoFile = savePhotoData('wo-' + wo.id, b.photo);
+          if (!photoFile) return err(res, 400, "That completion photo couldn't be read — please retake it.");
+        }
+        const running = db.jobSessions.find((x) => x.workOrderId === wo.id && x.employeeId === emp.id && !x.endAt);
+        if (running) { // completing the job stops its job clock
+          running.endAt = Date.now();
+          logHistory({ ...empActor(emp), entityType: 'job_session', entityId: running.id, workOrderId: wo.id, entityTitle: wo.title, action: 'session_ended', changes: { endAt: { from: null, to: running.endAt } } });
+        }
+        const fromStatus = wo.status;
+        wo.status = 'completed';
+        wo.completedAt = Date.now();
+        wo.completedBy = emp.id;
+        wo.completionNote = String(b.note).trim();
+        wo.completionPhotoFile = photoFile;
+        wo.completionNoteEn = null;
+        wo.completionNotePending = false;
+        if (b.lang === 'es') { // original preserved; English stored alongside for the manager
+          const en = await translateCached(wo.completionNote, 'es', 'en');
+          if (en) wo.completionNoteEn = en; else wo.completionNotePending = true;
+        }
+        clearDraft(emp.id, wo.id, 'completion'); // submitting clears the autosaved completion draft
+        logHistory({ ...empActor(emp), entityType: 'work_order', entityId: wo.id, workOrderId: wo.id, entityTitle: wo.title, action: 'completed', changes: { status: { from: fromStatus, to: 'completed' } } });
+        store.save();
+        postNtfy(`Work order completed: ${wo.title} (${siteName(wo.siteId)}) — finished by ${emp.name}`, 'Work order completed').catch(() => {});
+        return ok(res, { workOrder: pubWorkOrder(wo, true, emp.lang) });
+      }
+    }
+    const myWoDetail = p.match(/^\/api\/me\/work-orders\/(\d+)$/);
+    if (myWoDetail && method === 'GET') {
+      const wo = db.workOrders.find((w) => w.id === Number(myWoDetail[1]));
+      if (!wo || wo.assignedEmployeeId !== emp.id) return err(res, 404, 'No such work order.');
+      return ok(res, { workOrder: pubWorkOrder(wo, true, emp.lang) });
+    }
     return err(res, 404, 'Not found.');
   }
 
@@ -330,14 +896,49 @@ async function handle(req, res) {
     const name = path.basename(p);
     const punch = db.punches.find((x) => x.photoFile === name);
     const attempt = punch ? null : db.attempts.find((x) => x.photoFile === name);
-    if (!punch && !attempt) return err(res, 404, 'No such photo.');
-    const ownerId = punch ? punch.employeeId : attempt.employeeId;
+    const report = (!punch && !attempt) ? db.reports.find((x) => (x.photoFiles || []).includes(name)) : null;
+    const receipt = (!punch && !attempt && !report) ? db.receipts.find((x) => x.photoFile === name) : null;
+    const woPhoto = (!punch && !attempt && !report && !receipt) ? db.workOrders.find((x) => x.completionPhotoFile === name) : null;
+    if (!punch && !attempt && !report && !receipt && !woPhoto) return err(res, 404, 'No such photo.');
+    const ownerId = punch ? punch.employeeId
+      : attempt ? attempt.employeeId
+      : report ? report.employeeId
+      : receipt ? receipt.employeeId
+      : woPhoto.assignedEmployeeId;
     const emp = deviceEmployee(req);
     if (!managerAuthed(req) && !(emp && emp.id === ownerId)) return err(res, 401, 'Not authorized.');
     const file = path.join(store.photosDir, name);
     if (!fs.existsSync(file)) return err(res, 404, 'Photo file missing.');
     res.writeHead(200, { 'Content-Type': name.endsWith('.png') ? 'image/png' : 'image/jpeg', 'Cache-Control': 'private, max-age=3600' });
     return res.end(fs.readFileSync(file));
+  }
+
+  // ----- Muse monitor feed (read-only summary, monitor-key auth) -----
+  if (p === '/api/monitor/summary') {
+    const key = req.headers['x-monitor-key'] || url.searchParams.get('key');
+    if (!key || key !== monitorKey()) return err(res, 401, 'Valid monitor key required.');
+    const now = Date.now();
+    const brief = (w) => ({
+      id: w.id, title: w.title, siteName: siteName(w.siteId),
+      assigneeName: empName(w.assignedEmployeeId), dueDate: w.dueDate || null,
+      priority: w.priority, overdue: isOverdue(w),
+    });
+    return ok(res, {
+      generatedAt: now,
+      unreviewedReports: db.reports.filter((r) => r.status === 'submitted')
+        .sort((a, b) => b.seq - a.seq)
+        .map((r) => ({ id: r.id, employeeName: r.employeeName, siteName: r.siteName, title: r.title, at: r.createdAt })),
+      workOrders: {
+        open: db.workOrders.filter((w) => w.status === 'open').map(brief),
+        inProgress: db.workOrders.filter((w) => w.status === 'in_progress').map(brief),
+        completedLast24h: db.workOrders.filter((w) => w.status === 'completed' && w.completedAt && w.completedAt >= now - 86400000)
+          .map((w) => ({ id: w.id, title: w.title, assigneeName: empName(w.assignedEmployeeId), completedAt: w.completedAt })),
+      },
+      activeJobSessions: db.jobSessions.filter((s) => !s.endAt).map((s) => ({
+        workOrderTitle: (db.workOrders.find((w) => w.id === s.workOrderId) || {}).title || '(removed)',
+        employeeName: empName(s.employeeId), since: s.startAt,
+      })),
+    });
   }
 
   // ----- manager endpoints -----
@@ -349,7 +950,7 @@ async function handle(req, res) {
     if (p === '/api/manager/employees' && method === 'GET') return ok(res, { employees: db.employees.map(pubEmployee) });
     if (p === '/api/manager/employees' && method === 'POST') {
       if (!b.name) return err(res, 400, 'Name is required.');
-      const e = { id: store.id(), name: String(b.name), role: String(b.role || ''), active: true, pinHash: b.pin ? hashSecret(String(b.pin)) : null, linkToken: newToken(), deviceTokens: [] };
+      const e = { id: store.id(), name: String(b.name), role: String(b.role || ''), active: true, lang: 'en', pinHash: b.pin ? hashSecret(String(b.pin)) : null, linkToken: newToken(), deviceTokens: [] };
       db.employees.push(e); store.save(); return ok(res, { employee: pubEmployee(e) });
     }
     const empMatch = p.match(/^\/api\/manager\/employees\/(\d+)(\/link|\/link\/reset|\/active)?$/);
@@ -411,6 +1012,196 @@ async function handle(req, res) {
       const sent = await postNtfy('Test alert from your Clock In app', 'Clock-in alert: test');
       if (!sent) return err(res, 502, 'Could not reach the alert service. Check the connection and try again.');
       return ok(res, { ok: true, topic: alertTopic() });
+    }
+    // ----- field reports (manager) -----
+    if (p === '/api/manager/reports' && method === 'GET') {
+      db.reports.forEach(retryReportTranslation); // lazy retry of pending translations
+      let rows = [...db.reports].sort((a, b) => b.seq - a.seq);
+      if (url.searchParams.get('unreviewed') === '1') rows = rows.filter((r) => r.status === 'submitted');
+      return ok(res, { reports: rows.map(pubReport), unreviewedCount: db.reports.filter((r) => r.status === 'submitted').length });
+    }
+    const repReview = p.match(/^\/api\/manager\/reports\/(\d+)\/review$/);
+    if (repReview && method === 'POST') {
+      const r = db.reports.find((x) => x.id === Number(repReview[1]));
+      if (!r) return err(res, 404, 'No such report.');
+      const fromStatus = r.status;
+      r.status = 'reviewed';
+      r.reviewedAt = Date.now();
+      logHistory({ ...mgrActor, entityType: 'report', entityId: r.id, entityTitle: r.title, action: 'report_reviewed', changes: { status: { from: fromStatus, to: 'reviewed' } } });
+      store.save();
+      return ok(res, { report: pubReport(r) });
+    }
+    // ----- Muse monitoring (key is manager-only) -----
+    if (p === '/api/manager/monitor' && method === 'GET') {
+      return ok(res, { monitorKey: monitorKey() });
+    }
+    // ----- work orders (manager) -----
+    if (p === '/api/manager/work-orders' && method === 'GET') {
+      db.workOrders.forEach(retryWorkOrderTranslation); // lazy retry of pending translations
+      const rows = [...db.workOrders].sort((a, b) => b.seq - a.seq).map((w) => pubWorkOrder(w));
+      return ok(res, { workOrders: rows });
+    }
+    if (p === '/api/manager/work-orders' && method === 'POST') {
+      if (!b.title || !String(b.title).trim()) return err(res, 400, 'Give the work order a title.');
+      const site = db.sites.find((s) => s.id === Number(b.siteId));
+      if (!site) return err(res, 400, 'Pick a job site.');
+      const asg = db.employees.find((e) => e.id === Number(b.assignedEmployeeId));
+      if (!asg) return err(res, 400, 'Pick who this is assigned to.');
+      const wo = {
+        id: store.id(), seq: store.nextSeq(), siteId: site.id, title: String(b.title).trim(),
+        description: String(b.description || ''), assignedEmployeeId: asg.id,
+        dueDate: b.dueDate ? String(b.dueDate) : null,
+        priority: ['low', 'normal', 'high', 'urgent'].includes(b.priority) ? b.priority : 'normal',
+        status: 'open', createdAt: Date.now(),
+        completedAt: null, completedBy: null, completionNote: '', completionPhotoFile: null,
+      };
+      db.workOrders.push(wo);
+      logHistory({ ...mgrActor, entityType: 'work_order', entityId: wo.id, workOrderId: wo.id, entityTitle: wo.title, action: 'created', changes: { assignedEmployeeId: { from: null, to: wo.assignedEmployeeId }, siteId: { from: null, to: wo.siteId } } });
+      store.save();
+      await translateWorkOrder(wo); // generate + cache the Spanish version now (failure → translationPending, retried lazily)
+      return ok(res, { workOrder: pubWorkOrder(wo, true) });
+    }
+    const woExport = p.match(/^\/api\/manager\/work-orders\/(\d+)\/report\.(pdf|xlsx)$/);
+    if (woExport && method === 'GET') {
+      const wo = db.workOrders.find((x) => x.id === Number(woExport[1]));
+      if (!wo) return err(res, 404, 'No such work order.');
+      if (woExport[2] === 'pdf') {
+        return send(res, 200, buildWorkOrderPdf(wo), {
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': `attachment; filename="work-order-${wo.id}.pdf"`,
+        });
+      }
+      return send(res, 200, buildWorkOrderXlsx(wo), {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': `attachment; filename="work-order-${wo.id}.xlsx"`,
+      });
+    }
+    const woMgrRcptDel = p.match(/^\/api\/manager\/work-orders\/(\d+)\/receipts\/(\d+)$/);
+    if (woMgrRcptDel && method === 'DELETE') {
+      const receipt = db.receipts.find((r) => r.id === Number(woMgrRcptDel[2]) && r.workOrderId === Number(woMgrRcptDel[1]));
+      if (!receipt) return err(res, 404, 'No such receipt.');
+      const snap = { ...receipt };
+      deleteReceipt(receipt);
+      const woForSnap = db.workOrders.find((w) => w.id === snap.workOrderId);
+      logHistory({ ...mgrActor, entityType: 'receipt', entityId: snap.id, workOrderId: snap.workOrderId, entityTitle: woForSnap ? woForSnap.title : '', action: 'receipt_deleted', snapshot: snap });
+      store.save();
+      const wo = db.workOrders.find((w) => w.id === Number(woMgrRcptDel[1]));
+      return ok(res, { ok: true, workOrder: wo ? pubWorkOrder(wo, true) : null });
+    }
+    const woMgrRcpt = p.match(/^\/api\/manager\/work-orders\/(\d+)\/receipts$/);
+    if (woMgrRcpt && method === 'POST') {
+      const wo = db.workOrders.find((w) => w.id === Number(woMgrRcpt[1]));
+      if (!wo) return err(res, 404, 'No such work order.');
+      const { receipt, error } = addReceipt(wo, null, b);
+      if (error) return err(res, 400, error);
+      await maybeTranslateReceiptNote(receipt, b);
+      logHistory({ ...mgrActor, entityType: 'receipt', entityId: receipt.id, workOrderId: wo.id, entityTitle: wo.title, action: 'receipt_added', changes: { amount: { from: null, to: receipt.amount }, vendor: { from: null, to: receipt.vendor } } });
+      store.save();
+      return ok(res, { receipt: pubReceipt(receipt), workOrder: pubWorkOrder(wo, true) });
+    }
+    const woSessClose = p.match(/^\/api\/manager\/work-orders\/(\d+)\/sessions\/(\d+)\/close$/);
+    if (woSessClose && method === 'POST') {
+      const wo = db.workOrders.find((w) => w.id === Number(woSessClose[1]));
+      const s = db.jobSessions.find((x) => x.id === Number(woSessClose[2]) && x.workOrderId === Number(woSessClose[1]));
+      if (!wo || !s) return err(res, 404, 'No such job session.');
+      if (s.endAt) return err(res, 409, 'That session is already closed.');
+      const endAt = Number(b.endAt);
+      if (!Number.isFinite(endAt) || endAt <= s.startAt) return err(res, 400, 'End time must be after the session start time.');
+      s.endAt = endAt;
+      s.managerClosed = true;
+      if (b.note) s.note = String(b.note);
+      logHistory({ ...mgrActor, entityType: 'job_session', entityId: s.id, workOrderId: wo.id, entityTitle: wo.title, action: 'session_ended', changes: { endAt: { from: null, to: endAt }, managerClosed: { from: false, to: true } } });
+      store.save();
+      return ok(res, { session: pubSession(s), workOrder: pubWorkOrder(wo, true) });
+    }
+    const woSessDel = p.match(/^\/api\/manager\/work-orders\/(\d+)\/sessions\/(\d+)$/);
+    if (woSessDel && method === 'DELETE') {
+      const s = db.jobSessions.find((x) => x.id === Number(woSessDel[2]) && x.workOrderId === Number(woSessDel[1]));
+      if (!s) return err(res, 404, 'No such job session.');
+      const snap = { ...s };
+      db.jobSessions = db.jobSessions.filter((x) => x.id !== s.id);
+      const woForSnap = db.workOrders.find((w) => w.id === snap.workOrderId);
+      logHistory({ ...mgrActor, entityType: 'job_session', entityId: snap.id, workOrderId: snap.workOrderId, entityTitle: woForSnap ? woForSnap.title : '', action: 'session_deleted', snapshot: snap });
+      store.save();
+      const wo = db.workOrders.find((w) => w.id === Number(woSessDel[1]));
+      return ok(res, { ok: true, workOrder: wo ? pubWorkOrder(wo, true) : null });
+    }
+    const woMgr = p.match(/^\/api\/manager\/work-orders\/(\d+)$/);
+    if (woMgr && method === 'GET') {
+      const wo = db.workOrders.find((w) => w.id === Number(woMgr[1]));
+      if (!wo) return err(res, 404, 'No such work order.');
+      retryWorkOrderTranslation(wo); // lazy retries (background, non-blocking)
+      retryNoteTranslations(wo);
+      return ok(res, { workOrder: pubWorkOrder(wo, true) });
+    }
+    if (woMgr && method === 'PUT') {
+      const wo = db.workOrders.find((w) => w.id === Number(woMgr[1]));
+      if (!wo) return err(res, 404, 'No such work order.');
+      // Completion is explicit and employee-only: the ONLY way a work
+      // order reaches 'completed' is the assigned employee's Mark
+      // completed action. The manager edit path refuses it outright.
+      if (b.status === 'completed') return err(res, 400, 'Only the assigned employee can complete a work order, using the Mark completed button on it.');
+      if (b.status !== undefined && !['open', 'in_progress', 'cancelled'].includes(b.status)) return err(res, 400, 'Bad status.');
+      const before = {
+        title: wo.title, description: wo.description, siteId: wo.siteId,
+        assignedEmployeeId: wo.assignedEmployeeId, dueDate: wo.dueDate,
+        priority: wo.priority, status: wo.status,
+      };
+      if (b.title !== undefined && String(b.title).trim()) wo.title = String(b.title).trim();
+      if (b.description !== undefined) wo.description = String(b.description);
+      if (b.siteId !== undefined) {
+        const s = db.sites.find((x) => x.id === Number(b.siteId));
+        if (!s) return err(res, 400, 'No such site.');
+        wo.siteId = s.id;
+      }
+      if (b.assignedEmployeeId !== undefined) {
+        const e2 = db.employees.find((x) => x.id === Number(b.assignedEmployeeId));
+        if (!e2) return err(res, 400, 'No such employee.');
+        wo.assignedEmployeeId = e2.id;
+      }
+      if (b.dueDate !== undefined) wo.dueDate = b.dueDate ? String(b.dueDate) : null;
+      if (b.priority !== undefined && ['low', 'normal', 'high', 'urgent'].includes(b.priority)) wo.priority = b.priority;
+      if (b.status !== undefined) {
+        wo.status = b.status;
+        if (b.status === 'open') { wo.completedAt = null; wo.completedBy = null; } // reopen clears completion stamp
+        if (b.status === 'cancelled') {
+          for (const s of db.jobSessions) {
+            if (s.workOrderId === wo.id && !s.endAt) {
+              s.endAt = Date.now(); s.autoClosed = true;
+              logHistory({ ...mgrActor, entityType: 'job_session', entityId: s.id, workOrderId: wo.id, entityTitle: wo.title, action: 'session_ended', changes: { endAt: { from: null, to: s.endAt }, autoClosed: { from: false, to: true } } });
+            }
+          }
+        }
+      }
+      const changes = {};
+      for (const k of Object.keys(before)) {
+        if (before[k] !== wo[k]) changes[k] = { from: before[k], to: wo[k] };
+      }
+      if (Object.keys(changes).length) {
+        logHistory({
+          ...mgrActor, entityType: 'work_order', entityId: wo.id, workOrderId: wo.id,
+          entityTitle: wo.title, action: changes.status ? 'status_changed' : 'updated', changes,
+        });
+      }
+      store.save();
+      if (changes.title || changes.description) await translateWorkOrder(wo); // content edited → regenerate the cached Spanish
+      return ok(res, { workOrder: pubWorkOrder(wo, true) });
+    }
+    // ----- history / audit log (manager-only, read-only) -----
+    if (p === '/api/manager/history' && method === 'GET') {
+      let rows = [...db.history].sort((a, b) => b.seq - a.seq);
+      const woId = url.searchParams.get('workOrderId');
+      if (woId) rows = rows.filter((h) => h.workOrderId === Number(woId));
+      const et = url.searchParams.get('entityType');
+      if (et) rows = rows.filter((h) => h.entityType === et);
+      const since = Number(url.searchParams.get('since') || 0);
+      if (since) rows = rows.filter((h) => h.at >= since);
+      const q = (url.searchParams.get('q') || '').toLowerCase();
+      if (q) {
+        rows = rows.filter((h) => [h.actorName, h.entityTitle, JSON.stringify(h.changes || {}), JSON.stringify(h.snapshot || {})]
+          .join(' ').toLowerCase().includes(q));
+      }
+      return ok(res, { history: rows.slice(0, 200) });
     }
     if (p === '/api/manager/clock-out' && method === 'POST') {
       const e = db.employees.find((x) => x.id === b.employeeId);
