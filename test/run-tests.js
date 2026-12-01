@@ -338,7 +338,10 @@ async function main() {
     check('monitor summary (query key) no longer lists it unreviewed', !mon2.unreviewedReports.some((x) => x.id === report.id));
 
     console.log('\n— Work orders: create, assign, start —');
-    const yesterday = new Date(Date.now() - 86400000).toLocaleDateString('en-CA');
+    // "Yesterday" must be computed in the server's timezone (APP_TIMEZONE):
+    // in UTC it flips to LA-today between 00:00–08:00 UTC and the overdue
+    // checks below fail spuriously.
+    const yesterday = new Date(Date.now() - 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
     r = await req('/api/manager/work-orders', { method: 'POST', cookie, body: { siteId: oakwood.id, title: 'Replace gate lock', description: 'Cut off the broken padlock and fit a new one.', assignedEmployeeId: tech.id, dueDate: yesterday, priority: 'high' } });
     const wo = r.data.workOrder;
     check('manager creates work order (open, assignee resolved)', r.status === 200 && wo.status === 'open' && wo.assigneeName === 'Tech Worker' && wo.priority === 'high', JSON.stringify(r.data));
@@ -675,6 +678,20 @@ async function main() {
     check('app.js contains the Assign to editor in the WO edit screen', appJs.includes('mwAssignSummary') && appJs.includes('mwEmpChk'));
     check('app.js contains the Employee login tab', appJs.includes('loginTabEmp') && appJs.includes('empLoginBtn') && appJs.includes('/api/employee/login'));
     check('app.js contains the Crew PIN hint', appJs.includes('Set a PIN so the employee can also log in from any phone with the Employee tab.'));
+
+    console.log('\n— Manager tabs: Work Orders + Reports have their own tabs (served frontend) —');
+    check('manager tab bar has a Work Orders tab', appJs.includes("workorders: 'Work Orders'") && appJs.includes("'board', 'workorders', 'reports'"));
+    check('manager tab bar has a Reports tab labelled with the unreviewed count', appJs.includes('reports: reportsTabLabel()') && appJs.includes('Reports (${mgrUnreviewed})'));
+    check('manager dispatch routes the two new tabs', appJs.includes('workorders: drawWorkOrders') && appJs.includes('reports: drawReports'));
+    const boardSrc = appJs.slice(appJs.indexOf('async function drawBoard()'), appJs.indexOf('async function drawWorkOrders()'));
+    check('Board tab no longer contains the work-order create form', boardSrc.length > 0 && !boardSrc.includes('woCreate') && !boardSrc.includes('New work order'));
+    check('Board tab no longer contains the field-reports card', !boardSrc.includes('Field reports') && !boardSrc.includes('data-reviewreport'));
+    check('Board tab still has on-site, attempts, phone-alerts and monitoring cards', boardSrc.includes('On site now') && boardSrc.includes('Outside-fence attempts') && boardSrc.includes('Phone alerts') && boardSrc.includes('Muse monitoring'));
+    const woTabSrc = appJs.slice(appJs.indexOf('async function drawWorkOrders()'), appJs.indexOf('async function drawReports()'));
+    check('Work Orders tab contains the WO list + create form (moved, not copied)', woTabSrc.includes('woCreate') && woTabSrc.includes('data-openmwo') && woTabSrc.includes('woAssignSummary'));
+    const repTabSrc = appJs.slice(appJs.indexOf('async function drawReports()'), appJs.indexOf('// ---------------- manager: work order detail'));
+    check('Reports tab contains the reports list + Mark reviewed', repTabSrc.includes('data-reviewreport') && repTabSrc.includes('Mark reviewed') && repTabSrc.includes('unreviewed'));
+    check('WO detail Back returns to the Work Orders tab', appJs.includes("mgrTab = 'workorders'; renderManager();"));
 
     console.log('\n— Employee PIN login —');
     r = await req('/api/employees');

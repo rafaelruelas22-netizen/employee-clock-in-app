@@ -57,13 +57,20 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   checks their **GPS against the site's geofence — outside the radius is
   refused** for every punch type, clock-in included. Distance and the
   inside/outside verdict are stored on the record.
-- **Manager view:** who's on site now (with clock-in photos), recent
-  punches with photo thumbnails (tap to enlarge), a **Clock out** button
+- **Manager view:** a tab bar with **On Site / Punches** (the board:
+  who's on site now, with clock-in photos; recent punches with photo
+  thumbnails, tap to enlarge; outside-fence attempts; phone alerts; the
+  Muse monitoring key), **Work Orders**, **Reports**, **Pay Period**,
+  **Schedule**, and **Setup**. The board also has a **Clock out** button
   for anyone who forgot (manager picks the time; recorded as
   **MANAGER OVERRIDE**, no photo), punch corrections (edit/delete any
-  punch, add missed punches as overrides), employee and site editing,
-  a **Schedule** tab (Mon–Sun week, add/edit/remove shifts; employees see
-  "Your schedule this week"), and a **Pay Period** sheet.
+  punch, add missed punches as overrides). Employee and site editing
+  lives in **Setup**; the **Schedule** tab is a Mon–Sun week with
+  add/edit/remove shifts (employees see "Your schedule this week"), and
+  **Pay Period** is the pay sheet described below. Work orders and field
+  reports have their **own tabs** (next section) — the **Reports** tab
+  label shows the unreviewed count, e.g. "Reports (2)", when there is
+  something waiting.
 - **Pay periods** are the **1st–15th** and **16th–end of month**. Paid
   hours = shift time − lunch; breaks stay paid and are shown separately.
   Day-by-day breakdown, crew totals, and **CSV export** for payroll.
@@ -131,10 +138,11 @@ The app also runs the maintenance side of the business:
 
 - **Field reports (technicians):** an employee files a report from their
   phone — site, title, details, and photos. It lands as **submitted**;
-  the manager reads it in Manager → Field reports and marks it
+  the manager reads it in Manager → **Reports** tab and marks it
   **reviewed**. Submitting a report fires the same ntfy phone push
   ("New field report").
-- **Work orders (manager):** the manager creates a work order in three
+- **Work orders (manager):** in the Manager → **Work Orders** tab, the
+  manager creates a work order in three
   labelled steps — **Details** (site, title, description, optional due
   date, priority low/normal/high/urgent) | **Assign to** (every employee
   listed with checkboxes and a live "N people assigned" count; at least
@@ -341,7 +349,7 @@ Dockerfile           node:20-alpine, VOLUME /app/data
 
 ## Testing
 
-See [TESTING.md](TESTING.md) — 252 automated HTTP-level checks, all
+See [TESTING.md](TESTING.md) — 261 automated HTTP-level checks, all
 passing, including geofence rejection, photo enforcement, the full
 lunch/break sequence, manager clock-out, scheduler validation,
 pay-period math for a known shift (gross 9.00 / lunch 0.50 / break

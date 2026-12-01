@@ -9,7 +9,7 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**252 checks passed, 0 failed.**
+**261 checks passed, 0 failed.**
 
 ## What was verified
 
@@ -191,6 +191,19 @@ server over HTTP the way phones and the manager browser would.
   session (subsequent `/api/me` → 401). **Lockout:** 5 wrong PIN tries
   all return 401, and the 6th attempt — even with the **correct** PIN —
   returns **429**.
+- **Manager Work Orders + Reports tabs (new):** the served `app.js` is
+  asserted to contain the two new top-level manager tabs (**Work
+  Orders** and **Reports**, the Reports label carrying the unreviewed
+  count) and the dispatch entries for them; the `drawBoard` source is
+  asserted to **no longer contain** the work-order create form or the
+  field-reports card (while keeping the on-site, outside-fence, phone
+  alerts, and monitoring cards), the `drawWorkOrders` source to contain
+  the WO list + create form (moved, not copied), the `drawReports`
+  source to contain the reports list + **Mark reviewed**, and the WO
+  detail Back button to return to the Work Orders tab. (The overdue
+  checks compute "yesterday" in `America/Los_Angeles` to match the
+  server's `APP_TIMEZONE` — in UTC it flipped to LA-today between
+  00:00–08:00 UTC and failed spuriously.)
 - **Frontend:** `GET /` and `GET /?tag=<Oakwood Tag ID>` (the tag-tap
   URL) both return the app page (SPA fallback).
 

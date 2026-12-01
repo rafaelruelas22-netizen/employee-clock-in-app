@@ -641,14 +641,25 @@ async function renderManagerGate() {
     } catch (e) { $('#mgrErr').textContent = e.message; }
   };
 }
+let mgrUnreviewed = 0; // unreviewed field-report count, shown on the Reports tab label
+function reportsTabLabel() { return mgrUnreviewed > 0 ? `Reports (${mgrUnreviewed})` : 'Reports'; }
 function tabs() {
-  return `<div class="tabs">${['board', 'payperiod', 'schedule', 'setup'].map((t) => `<button data-tab="${t}" class="${mgrTab === t ? 'on' : ''}">${{ board: 'On Site / Punches', payperiod: 'Pay Period', schedule: 'Schedule', setup: 'Setup' }[t]}</button>`).join('')}</div>`;
+  const labels = { board: 'On Site / Punches', workorders: 'Work Orders', reports: reportsTabLabel(), payperiod: 'Pay Period', schedule: 'Schedule', setup: 'Setup' };
+  return `<div class="tabs">${['board', 'workorders', 'reports', 'payperiod', 'schedule', 'setup'].map((t) => `<button data-tab="${t}" class="${mgrTab === t ? 'on' : ''}">${labels[t]}</button>`).join('')}</div>`;
 }
 async function renderManager() {
   $('#whoami').textContent = 'Manager';
   app.innerHTML = tabs() + '<div id="mgrBody"><p class="muted">Loading…</p></div>';
   app.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { mgrTab = b.dataset.tab; renderManager(); }; });
-  ({ board: drawBoard, payperiod: drawPayPeriod, schedule: drawSchedule, setup: drawSetup })[mgrTab]();
+  ({ board: drawBoard, workorders: drawWorkOrders, reports: drawReports, payperiod: drawPayPeriod, schedule: drawSchedule, setup: drawSetup })[mgrTab]();
+  // Keep the Reports tab label's unreviewed count fresh in the background.
+  api('/api/manager/reports').then((r) => {
+    if (r.unreviewedCount !== mgrUnreviewed) {
+      mgrUnreviewed = r.unreviewedCount;
+      const btn = app.querySelector('[data-tab="reports"]');
+      if (btn) btn.textContent = reportsTabLabel();
+    }
+  }).catch(() => {});
 }
 function enlarge(url) {
   const d = document.createElement('div'); d.id = 'lightbox';
@@ -659,7 +670,7 @@ window.enlarge = enlarge;
 
 async function drawBoard() {
   const body = $('#mgrBody');
-  const [board, emps, sts, alr, reps, wos, mon] = await Promise.all([api('/api/manager/board'), api('/api/manager/employees'), api('/api/manager/sites'), api('/api/manager/attempts'), api('/api/manager/reports'), api('/api/manager/work-orders'), api('/api/manager/monitor')]);
+  const [board, emps, sts, alr, mon] = await Promise.all([api('/api/manager/board'), api('/api/manager/employees'), api('/api/manager/sites'), api('/api/manager/attempts'), api('/api/manager/monitor')]);
   const empOpts = emps.employees.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('');
   const siteOpts = sts.sites.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
   body.innerHTML = `
@@ -686,6 +697,61 @@ async function drawBoard() {
       <p>Your monitor key:<br><strong>${esc(mon.monitorKey)}</strong></p>
       <p class="muted">Give this key to Muse to turn on monitoring. It only allows reading a summary (counts and lists) — it cannot change anything. Keep it private.</p>
     </div>
+    <div class="card"><h3>Add a missed punch <span class="pill">MANAGER OVERRIDE — no photo</span></h3>
+      <label>Employee</label><select id="mpEmp">${empOpts}</select>
+      <label>Site</label><select id="mpSite">${siteOpts}</select>
+      <label>Type</label><select id="mpType"><option value="in">Clock in</option><option value="out">Clock out</option><option value="lunch_start">Lunch start</option><option value="lunch_end">Lunch end</option><option value="break_start">Break start</option><option value="break_end">Break end</option></select>
+      <label>Date & time</label><input id="mpWhen" type="datetime-local">
+      <label>Note</label><input id="mpNote" placeholder="Why (e.g. forgot to clock out)">
+      <button id="mpAdd">Add punch</button></div>
+    <div class="card"><h3>Recent punches</h3>
+      ${board.recent.map((p) => `<div class="row">
+        ${p.photoUrl ? `<img class="thumb" src="${p.photoUrl}" onclick="enlarge('${p.photoUrl}')">` : '<span class="thumb muted" title="No photo">🚫</span>'}
+        <div><strong>${esc(p.employeeName)}</strong> — ${esc(p.type.replace('_', ' '))}<br>
+        <span class="muted">${fmtDT(p.ts)} · ${esc(p.siteName)}${p.distanceFt != null ? ` · ${p.distanceFt} ft ${p.withinFence ? '(inside)' : '(OUTSIDE)'}` : ''}</span>
+        ${p.managerEntry ? '<br><span class="pill">MANAGER OVERRIDE — no photo</span>' : ''}${p.note ? `<br><span class="muted">${esc(p.note)}</span>` : ''}</div>
+        <div class="fix"><button class="small secondary" data-editpunch="${p.id}">Edit</button></div></div>
+        <div id="edit-${p.id}"></div>`).join('') || '<p class="muted">No punches yet.</p>'}
+    </div>`;
+  $('#testAlert').onclick = async () => {
+    const msg = $('#testAlertMsg');
+    msg.textContent = 'Sending…'; msg.className = '';
+    try { await api('/api/manager/test-alert', { method: 'POST' }); msg.textContent = '✓ Test alert sent — check your phone.'; }
+    catch (e) { msg.textContent = '✗ ' + e.message; msg.className = 'err'; }
+  };
+  body.querySelectorAll('[data-clockout]').forEach((b) => { b.onclick = async () => {
+    const when = prompt('Clock-out time (leave blank for now). Format: 2026-11-10 17:00', '');
+    let ts;
+    if (when) { const d = new Date(when.replace(' ', 'T')); if (isNaN(d)) { toast('Could not read that time.'); return; } ts = d.getTime(); }
+    try { await api('/api/manager/clock-out', { method: 'POST', body: { employeeId: Number(b.dataset.clockout), ts } }); toast('Clocked out ✓'); drawBoard(); }
+    catch (e) { toast(e.message, 6000); }
+  }; });
+  $('#mpAdd').onclick = async () => {
+    const when = $('#mpWhen').value; if (!when) { toast('Pick the date & time.'); return; }
+    try { await api('/api/manager/punches', { method: 'POST', body: { employeeId: Number($('#mpEmp').value), siteId: Number($('#mpSite').value), type: $('#mpType').value, ts: new Date(when).getTime(), note: $('#mpNote').value } }); toast('Punch added ✓'); drawBoard(); }
+    catch (e) { toast(e.message, 6000); }
+  };
+  body.querySelectorAll('[data-editpunch]').forEach((b) => { b.onclick = () => {
+    const p = board.recent.find((x) => x.id === Number(b.dataset.editpunch));
+    const box = $('#edit-' + p.id);
+    const local = new Date(p.ts - new Date(p.ts).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    box.innerHTML = `<div class="card">
+      <label>Employee</label><select id="epEmp">${emps.employees.map((e) => `<option value="${e.id}" ${e.id === p.employeeId ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>
+      <label>Site</label><select id="epSite">${sts.sites.map((s) => `<option value="${s.id}" ${s.id === p.siteId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+      <label>Type</label><select id="epType">${['in', 'out', 'lunch_start', 'lunch_end', 'break_start', 'break_end'].map((t) => `<option ${t === p.type ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <label>Date & time</label><input id="epWhen" type="datetime-local" value="${local}">
+      <label>Note</label><input id="epNote" value="${esc(p.note)}">
+      <div class="row"><button id="epSave">Save correction</button><button class="danger" id="epDel">Delete punch</button></div></div>`;
+    $('#epSave').onclick = async () => { try { await api('/api/manager/punches/' + p.id, { method: 'PUT', body: { employeeId: Number($('#epEmp').value), siteId: Number($('#epSite').value), type: $('#epType').value, ts: new Date($('#epWhen').value).getTime(), note: $('#epNote').value } }); toast('Corrected ✓'); drawBoard(); } catch (e) { toast(e.message, 6000); } };
+    $('#epDel').onclick = async () => { if (confirm('Delete this punch and its photo?')) { await api('/api/manager/punches/' + p.id, { method: 'DELETE' }); drawBoard(); } };
+  }; });
+}
+
+async function drawWorkOrders() {
+  const body = $('#mgrBody');
+  const [emps, sts, wos] = await Promise.all([api('/api/manager/employees'), api('/api/manager/sites'), api('/api/manager/work-orders')]);
+  const siteOpts = sts.sites.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+  body.innerHTML = `
     <div class="card"><h3>Work Orders</h3>
       ${wos.workOrders.length ? wos.workOrders.map((w) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
         <div><strong>${esc(w.title)}</strong> <span class="pill ${w.status}">${w.status.replace('_', ' ')}</span><br>
@@ -711,39 +777,7 @@ async function drawBoard() {
         <div id="woRefThumbs"></div>
       </div>
       <button id="woCreate">Create work order</button> <span class="err" id="woErr"></span>
-    </div>
-    <div class="card"><h3>Field reports ${reps.unreviewedCount ? `<span class="pill" style="background:#fdeec9;color:#8a6100">${reps.unreviewedCount} unreviewed</span>` : ''}</h3>
-      ${reps.reports.length ? reps.reports.map((r) => `<div style="border-bottom:1px solid var(--line);padding:7px 0">
-        <strong>${esc(r.lang === 'es' && r.titleEn ? r.titleEn : r.title)}</strong> <span class="pill ${r.status}">${r.status}</span><br>
-        <span class="muted">${esc(r.employeeName)} · ${esc(r.siteName)} · ${fmtDT(r.createdAt)}${r.translationPending ? ' · translation pending' : ''}</span>
-        <div data-report-body="${r.id}">${esc(r.lang === 'es' && r.bodyEn ? r.bodyEn : r.body || '')}</div>
-        ${r.lang === 'es' ? `<button class="small secondary" data-origreport="${r.id}">View original (Spanish)</button>` : ''}
-        ${r.photoUrls && r.photoUrls.length ? `<div>${r.photoUrls.map((u) => `<img class="thumb" src="${u}" onclick="enlarge('${u}')">`).join('')}</div>` : ''}
-        ${r.status === 'submitted' ? `<div class="row"><button class="small" data-reviewreport="${r.id}">Mark reviewed</button></div>` : ''}
-      </div>`).join('') : '<p class="muted">No field reports yet.</p>'}
-    </div>
-    <div class="card"><h3>Add a missed punch <span class="pill">MANAGER OVERRIDE — no photo</span></h3>
-      <label>Employee</label><select id="mpEmp">${empOpts}</select>
-      <label>Site</label><select id="mpSite">${siteOpts}</select>
-      <label>Type</label><select id="mpType"><option value="in">Clock in</option><option value="out">Clock out</option><option value="lunch_start">Lunch start</option><option value="lunch_end">Lunch end</option><option value="break_start">Break start</option><option value="break_end">Break end</option></select>
-      <label>Date & time</label><input id="mpWhen" type="datetime-local">
-      <label>Note</label><input id="mpNote" placeholder="Why (e.g. forgot to clock out)">
-      <button id="mpAdd">Add punch</button></div>
-    <div class="card"><h3>Recent punches</h3>
-      ${board.recent.map((p) => `<div class="row">
-        ${p.photoUrl ? `<img class="thumb" src="${p.photoUrl}" onclick="enlarge('${p.photoUrl}')">` : '<span class="thumb muted" title="No photo">🚫</span>'}
-        <div><strong>${esc(p.employeeName)}</strong> — ${esc(p.type.replace('_', ' '))}<br>
-        <span class="muted">${fmtDT(p.ts)} · ${esc(p.siteName)}${p.distanceFt != null ? ` · ${p.distanceFt} ft ${p.withinFence ? '(inside)' : '(OUTSIDE)'}` : ''}</span>
-        ${p.managerEntry ? '<br><span class="pill">MANAGER OVERRIDE — no photo</span>' : ''}${p.note ? `<br><span class="muted">${esc(p.note)}</span>` : ''}</div>
-        <div class="fix"><button class="small secondary" data-editpunch="${p.id}">Edit</button></div></div>
-        <div id="edit-${p.id}"></div>`).join('') || '<p class="muted">No punches yet.</p>'}
     </div>`;
-  $('#testAlert').onclick = async () => {
-    const msg = $('#testAlertMsg');
-    msg.textContent = 'Sending…'; msg.className = '';
-    try { await api('/api/manager/test-alert', { method: 'POST' }); msg.textContent = '✓ Test alert sent — check your phone.'; }
-    catch (e) { msg.textContent = '✗ ' + e.message; msg.className = 'err'; }
-  };
   // Create-work-order sections: Details | Assign to | Reference photos.
   createRefPhotos = [];
   body.querySelectorAll('[data-wctab]').forEach((b) => { b.onclick = () => {
@@ -772,12 +806,31 @@ async function drawBoard() {
       if (!empIds.length) { $('#woErr').textContent = 'Assign at least one employee — open the Assign to tab.'; return; }
       await api('/api/manager/work-orders', { method: 'POST', body: { title: $('#woTitle').value, description: $('#woDesc').value, siteId: Number($('#woSite').value), assignedEmployeeIds: empIds, dueDate: $('#woDue').value || undefined, priority: $('#woPrio').value, refPhotos: createRefPhotos.length ? createRefPhotos : undefined } });
       createRefPhotos = [];
-      toast('Work order created ✓'); drawBoard();
+      toast('Work order created ✓'); drawWorkOrders();
     } catch (e) { $('#woErr').textContent = e.message; }
   };
   body.querySelectorAll('[data-openmwo]').forEach((b) => { b.onclick = () => renderMgrWo(Number(b.dataset.openmwo)); });
+}
+
+async function drawReports() {
+  const body = $('#mgrBody');
+  const reps = await api('/api/manager/reports');
+  mgrUnreviewed = reps.unreviewedCount || 0;
+  const rbtn = app.querySelector('[data-tab="reports"]');
+  if (rbtn) rbtn.textContent = reportsTabLabel();
+  body.innerHTML = `
+    <div class="card"><h3>Field reports ${reps.unreviewedCount ? `<span class="pill" style="background:#fdeec9;color:#8a6100">${reps.unreviewedCount} unreviewed</span>` : ''}</h3>
+      ${reps.reports.length ? reps.reports.map((r) => `<div style="border-bottom:1px solid var(--line);padding:7px 0">
+        <strong>${esc(r.lang === 'es' && r.titleEn ? r.titleEn : r.title)}</strong> <span class="pill ${r.status}">${r.status}</span><br>
+        <span class="muted">${esc(r.employeeName)} · ${esc(r.siteName)} · ${fmtDT(r.createdAt)}${r.translationPending ? ' · translation pending' : ''}</span>
+        <div data-report-body="${r.id}">${esc(r.lang === 'es' && r.bodyEn ? r.bodyEn : r.body || '')}</div>
+        ${r.lang === 'es' ? `<button class="small secondary" data-origreport="${r.id}">View original (Spanish)</button>` : ''}
+        ${r.photoUrls && r.photoUrls.length ? `<div>${r.photoUrls.map((u) => `<img class="thumb" src="${u}" onclick="enlarge('${u}')">`).join('')}</div>` : ''}
+        ${r.status === 'submitted' ? `<div class="row"><button class="small" data-reviewreport="${r.id}">Mark reviewed</button></div>` : ''}
+      </div>`).join('') : '<p class="muted">No field reports yet.</p>'}
+    </div>`;
   body.querySelectorAll('[data-reviewreport]').forEach((b) => { b.onclick = async () => {
-    try { await api(`/api/manager/reports/${b.dataset.reviewreport}/review`, { method: 'POST' }); toast('Report reviewed ✓'); drawBoard(); }
+    try { await api(`/api/manager/reports/${b.dataset.reviewreport}/review`, { method: 'POST' }); toast('Report reviewed ✓'); drawReports(); }
     catch (e) { toast(e.message, 6000); }
   }; });
   body.querySelectorAll('[data-origreport]').forEach((b) => { b.onclick = () => {
@@ -787,32 +840,6 @@ async function drawBoard() {
     box.textContent = showingOriginal ? (r.bodyEn || r.body || '') : (r.body || '');
     b.textContent = showingOriginal ? 'View original (Spanish)' : 'View translation (English)';
     b.dataset.showing = showingOriginal ? '' : 'orig';
-  }; });
-  body.querySelectorAll('[data-clockout]').forEach((b) => { b.onclick = async () => {
-    const when = prompt('Clock-out time (leave blank for now). Format: 2026-11-10 17:00', '');
-    let ts;
-    if (when) { const d = new Date(when.replace(' ', 'T')); if (isNaN(d)) { toast('Could not read that time.'); return; } ts = d.getTime(); }
-    try { await api('/api/manager/clock-out', { method: 'POST', body: { employeeId: Number(b.dataset.clockout), ts } }); toast('Clocked out ✓'); drawBoard(); }
-    catch (e) { toast(e.message, 6000); }
-  }; });
-  $('#mpAdd').onclick = async () => {
-    const when = $('#mpWhen').value; if (!when) { toast('Pick the date & time.'); return; }
-    try { await api('/api/manager/punches', { method: 'POST', body: { employeeId: Number($('#mpEmp').value), siteId: Number($('#mpSite').value), type: $('#mpType').value, ts: new Date(when).getTime(), note: $('#mpNote').value } }); toast('Punch added ✓'); drawBoard(); }
-    catch (e) { toast(e.message, 6000); }
-  };
-  body.querySelectorAll('[data-editpunch]').forEach((b) => { b.onclick = () => {
-    const p = board.recent.find((x) => x.id === Number(b.dataset.editpunch));
-    const box = $('#edit-' + p.id);
-    const local = new Date(p.ts - new Date(p.ts).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-    box.innerHTML = `<div class="card">
-      <label>Employee</label><select id="epEmp">${emps.employees.map((e) => `<option value="${e.id}" ${e.id === p.employeeId ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>
-      <label>Site</label><select id="epSite">${sts.sites.map((s) => `<option value="${s.id}" ${s.id === p.siteId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
-      <label>Type</label><select id="epType">${['in', 'out', 'lunch_start', 'lunch_end', 'break_start', 'break_end'].map((t) => `<option ${t === p.type ? 'selected' : ''}>${t}</option>`).join('')}</select>
-      <label>Date & time</label><input id="epWhen" type="datetime-local" value="${local}">
-      <label>Note</label><input id="epNote" value="${esc(p.note)}">
-      <div class="row"><button id="epSave">Save correction</button><button class="danger" id="epDel">Delete punch</button></div></div>`;
-    $('#epSave').onclick = async () => { try { await api('/api/manager/punches/' + p.id, { method: 'PUT', body: { employeeId: Number($('#epEmp').value), siteId: Number($('#epSite').value), type: $('#epType').value, ts: new Date($('#epWhen').value).getTime(), note: $('#epNote').value } }); toast('Corrected ✓'); drawBoard(); } catch (e) { toast(e.message, 6000); } };
-    $('#epDel').onclick = async () => { if (confirm('Delete this punch and its photo?')) { await api('/api/manager/punches/' + p.id, { method: 'DELETE' }); drawBoard(); } };
   }; });
 }
 
@@ -904,11 +931,11 @@ async function renderMgrWo(id, tab) {
       </div>`).join('') : '<p class="muted">No history yet.</p>'}`;
   }
   body.innerHTML = `
-    <div class="row"><div class="fix"><button class="secondary small" id="mwBack">← Board</button></div>
+    <div class="row"><div class="fix"><button class="secondary small" id="mwBack">← Work Orders</button></div>
     <div><h3 style="margin:4px 0">${esc(wo.titleEn)}</h3><span class="muted">${esc(wo.siteName)} · assigned to ${esc(wo.assigneeName)}</span></div></div>
     <div class="tabs" style="margin-top:10px">${tabBtn('details', 'Details')}${tabBtn('time', 'Time')}${tabBtn('receipts', 'Receipts')}${tabBtn('photos', 'Photos')}${tabBtn('history', 'History')}</div>
     <div class="card">${html}</div>`;
-  $('#mwBack').onclick = () => { mgrWo = null; drawBoard(); };
+  $('#mwBack').onclick = () => { mgrWo = null; mgrTab = 'workorders'; renderManager(); };
   body.querySelectorAll('[data-mwotab]').forEach((b) => { b.onclick = () => renderMgrWo(wo.id, b.dataset.mwotab); });
   const updMwAssign = () => {
     const el = $('#mwAssignSummary');
