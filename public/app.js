@@ -137,12 +137,14 @@ async function boot() {
     } catch (e) { toast(e.message, 6000); }
     history.replaceState({}, '', location.pathname + (qs.get('tag') ? '?tag=' + qs.get('tag') : ''));
   }
-  if (localStorage.getItem('deviceToken')) return renderEmployee();
-  // No device binding on this phone — maybe a PIN-login session exists.
+  // An explicit session (PIN login / field-work mint) is the most
+  // recent deliberate sign-in and wins over a saved device binding —
+  // the server resolves credentials the same way, so check it first.
   try {
     const s = await api('/api/employee/session');
     if (s.authed) { sessionMode = true; return renderEmployee(); }
   } catch {}
+  if (localStorage.getItem('deviceToken')) return renderEmployee();
   return renderUnlinked();
 }
 
@@ -272,8 +274,8 @@ function drawEmployee() {
       <label>${t('jobSite')}</label>
       <select id="siteSel">${siteOpts || '<option value="">—</option>'}</select>
       ${site ? `<p class="muted">${t('geofenceNote', esc(site.name), site.radiusFt)}</p>` : ''}
-      <div class="row"><button class="secondary" id="nfcBtn">${t('scanNfc')}</button></div>
-      <p class="muted" id="nfcMsg"></p>
+      ${me.employee.tagTapRequired ? `<div class="row"><button class="secondary" id="nfcBtn">${t('scanNfc')}</button></div>
+      <p class="muted" id="nfcMsg"></p>` : ''}
     </div>
     <div class="card" id="punchCard">
       ${(NEXT[me.status] || []).map(([ty, key]) => `<button class="big" data-punch="${ty}">${t(key)}</button>`).join('')}
@@ -356,7 +358,7 @@ async function scanNfc() {
 
 // photo capture: front camera, downscale, preview, confirm, then punch
 function startPhoto(type) {
-  if (!selSiteId) { toast('Pick the job site first (or tap its NFC tag).', 5000); return; }
+  if (!selSiteId) { toast(me && me.employee.tagTapRequired ? 'Pick the job site first (or tap its NFC tag).' : 'Pick the job site first.', 5000); return; }
   pendingType = type;
   const input = $('#photoInput');
   input.onchange = () => {

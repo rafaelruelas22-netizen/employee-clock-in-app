@@ -1939,19 +1939,53 @@ async function main() {
     const rafaelRecords = (await req('/api/manager/employees', { cookie: mc })).data.employees.filter((e) => e.name === 'Rafael');
     check('exactly one Rafael record after repeated entries in both modes', rafaelRecords.length === 1 && rafaelRecords[0].id === fieldEmp.id, JSON.stringify(rafaelRecords.map((e) => e.id)));
 
+    console.log('\n— NFC tap regression: GC must never be tap-gated —');
+    // (1) Credential precedence: an explicit PIN-login session wins
+    // over a device binding saved on the same phone. A phone bound to
+    // the JANITORIAL Tap Worker must not shadow a GC login (before
+    // this fix the device identity — and its tap gate — silently won).
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'GC Pin Worker', pin: '4321' } });
+    const gcPinEmp = r.data.employee;
+    check('GC PIN employee created (team gc by default)', r.status === 200 && gcPinEmp.team === 'gc', JSON.stringify(gcPinEmp));
+    r = await req('/api/employee/login', { method: 'POST', body: { name: 'GC Pin Worker', pin: '4321' } });
+    const gcPinCookie = (r.headers.get('set-cookie') || '').split(';')[0];
+    check('GC PIN login succeeds', r.status === 200 && gcPinCookie.startsWith('emp='), JSON.stringify(r.data));
+    r = await req('/api/me', { device: tapDevice });
+    check('device-only request still resolves to the janitorial device owner', r.status === 200 && r.data.employee.id === tapEmp.id && r.data.employee.tagTapRequired === true, JSON.stringify(r.data.employee));
+    r = await req('/api/me', { cookie: gcPinCookie, device: tapDevice });
+    check('session + device together: the SESSION (GC login) wins — identity and tap flag', r.status === 200 && r.data.employee.id === gcPinEmp.id && r.data.employee.tagTapRequired === false, JSON.stringify(r.data.employee));
+    r = await req('/api/punch', { method: 'POST', cookie: gcPinCookie, device: tapDevice, body: { type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG } });
+    check('GC punch with a janitorial device token also present succeeds with NO tap, as the GC employee', r.status === 200 && r.data.punch.employeeId === gcPinEmp.id, JSON.stringify(r.data));
+    r = await req('/api/punch', { method: 'POST', cookie: gcPinCookie, device: tapDevice, body: { type: 'out', siteId: oakwood.id, ...INSIDE, photo: JPEG } });
+    check('…and the clock-out succeeds with NO tap too', r.status === 200 && r.data.status === 'off', JSON.stringify(r.data));
+    // (2) Static shell is never cacheable-stale, and the served client
+    // gates every NFC affordance on tagTapRequired.
+    {
+      const jsRes = await fetch(BASE + '/app.js');
+      check('GET /app.js carries Cache-Control: no-cache', (jsRes.headers.get('cache-control') || '').includes('no-cache'), jsRes.headers.get('cache-control'));
+      const htmlRes = await fetch(BASE + '/');
+      check('GET / carries Cache-Control: no-cache', (htmlRes.headers.get('cache-control') || '').includes('no-cache'), htmlRes.headers.get('cache-control'));
+      const servedJs = await jsRes.text();
+      check('app.js: the Scan NFC button renders ONLY for tap-gated sessions', servedJs.includes('tagTapRequired ? `<div class="row"><button class="secondary" id="nfcBtn"'), '');
+      check('app.js: boot checks the explicit session before the device binding', servedJs.indexOf("/api/employee/session") < servedJs.indexOf("localStorage.getItem('deviceToken')) return renderEmployee()"), '');
+      const swText = fs.readFileSync(path.join(__dirname, '..', 'public', 'sw.js'), 'utf8');
+      check('sw.js: versioned cache (clockin-v2) with activate cleanup of old caches', swText.includes("CACHE = 'clockin-v2'") && swText.includes('activate') && swText.includes('caches.delete'), '');
+    }
+
     // Legacy state, on seeded servers: the field pointer sits on
     // SOMEONE ELSE's record (possible from the brief window a picker
     // existed). Field work must never run as that person.
-    const seededFieldServer = async (port, employees, settings) => {
+    const seededFieldServer = async (port, employees, settings, sites = []) => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clockin-fieldseed-'));
       fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify({
         nextId: 100, seq: 0, managerPasswordHash: null,
         employees,
-        customers: [], sites: [], punches: [], shifts: [], attempts: [], reports: [], workOrders: [], jobSessions: [], receipts: [], woPhotos: [], drafts: [], history: [], tagTaps: [],
+        customers: [], sites, punches: [], shifts: [], attempts: [], reports: [], workOrders: [], jobSessions: [], receipts: [], woPhotos: [], drafts: [], history: [], tagTaps: [],
         settings,
       }));
       const childS = spawn('node', [path.join(__dirname, '..', 'server.js')], {
         env: { ...process.env, PORT: String(port), DATA_DIR: dir, MANAGER_PASSWORD: 'legacy-pass', APP_TIMEZONE: 'America/Los_Angeles', PUBLIC_BASE_URL: `http://127.0.0.1:${port}`, NTFY_BASE_URL: NTFY_BASE, TRANSLATE_BASE_URL: TRANSLATE_BASE },
+
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       childS.stderr.on('data', (d) => process.stderr.write('[seeded] ' + d));
@@ -2005,6 +2039,34 @@ async function main() {
         check('…and the pointer now sits on his own record', sr.status === 200 && sr.data.ownProfile === true && sr.data.fieldEmployee.name === 'Rafael');
         sr = await sreq('/api/manager/employees', { cookie: sCookie });
         check('the other record is still intact on server B', sr.data.employees.some((e) => e.id === 7 && e.name === 'Other Person') && sr.data.employees.filter((e) => e.name === 'Rafael').length === 1);
+      } finally { childS.kill(); }
+    }
+    // Scenario D — his field record is on the JANITORIAL team (e.g.
+    // its team was flipped while testing the janitor view). The field
+    // MODE must govern the tap gate: GC mode punches with NO tap even
+    // on a Janitorial-team record; janitor mode stays tap-gated.
+    {
+      const janRecordEmps = [
+        { id: 5, name: 'Rafael', role: '', team: 'janitorial', active: true, pinHash: null, linkToken: 'x5', deviceTokens: [], lang: 'en', fieldSelf: true },
+      ];
+      const seedSites = [{ id: 3, name: 'Seeded Oakwood', address: '', lat: INSIDE.lat, lng: INSIDE.lng, radiusFt: 500, tagId: 'SEED-TAG', active: true, customerId: null }];
+      const { childS, sreq, sCookie, upS } = await seededFieldServer(18748, janRecordEmps, { fieldEmployeeId: 5, fieldName: 'Rafael' }, seedSites);
+      try {
+        check('janitorial-record server started', upS && sCookie.startsWith('mgr='));
+        let sr = await sreq('/api/manager/field-session', { method: 'POST', cookie: sCookie, body: { mode: 'gc' } });
+        const gcSeedCookie = (sr.headers.get('set-cookie') || '').split(';')[0];
+        check('GC mode on a JANITORIAL-team field record: tagTapRequired is false (the mode governs)', sr.status === 200 && sr.data.employee.tagTapRequired === false && sr.data.employee.fieldMode === 'gc', JSON.stringify(sr.data));
+        sr = await sreq('/api/me', { cookie: gcSeedCookie });
+        check('…/api/me agrees: tagTapRequired false in GC mode', sr.status === 200 && sr.data.employee.tagTapRequired === false, JSON.stringify(sr.data.employee));
+        sr = await sreq('/api/punch', { method: 'POST', cookie: gcSeedCookie, body: { type: 'in', siteId: 3, ...INSIDE, photo: JPEG } });
+        check('GC-mode clock-in at a tagged site with NO tap succeeds on the janitorial-team record', sr.status === 200 && sr.data.punch.employeeId === 5, JSON.stringify(sr.data));
+        sr = await sreq('/api/punch', { method: 'POST', cookie: gcSeedCookie, body: { type: 'out', siteId: 3, ...INSIDE, photo: JPEG } });
+        check('GC-mode clock-out with NO tap succeeds too', sr.status === 200 && sr.data.status === 'off', JSON.stringify(sr.data));
+        sr = await sreq('/api/manager/field-session', { method: 'POST', cookie: sCookie, body: { mode: 'janitor' } });
+        const janSeedCookie = (sr.headers.get('set-cookie') || '').split(';')[0];
+        check('janitor mode on the same record: tagTapRequired is true', sr.status === 200 && sr.data.employee.tagTapRequired === true, JSON.stringify(sr.data));
+        sr = await sreq('/api/punch', { method: 'POST', cookie: janSeedCookie, body: { type: 'in', siteId: 3, ...INSIDE, photo: JPEG } });
+        check('janitor-mode clock-in without a tap → 403 tag_tap_required', sr.status === 403 && sr.data.code === 'tag_tap_required', JSON.stringify(sr.data));
       } finally { childS.kill(); }
     }
     // Served frontend carries the field-work UI.

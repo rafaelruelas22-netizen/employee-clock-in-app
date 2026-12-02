@@ -99,8 +99,14 @@ function sessionEmployee(req) {
   if (!sess) return null;
   return db.employees.find((e) => e.active && e.id === sess.employeeId) || null;
 }
-// Employee credential for the employee APIs: device binding OR PIN session.
-const currentEmployee = (req) => deviceEmployee(req) || sessionEmployee(req);
+// Employee credential for the employee APIs: device binding OR PIN
+// session. An explicit session (a PIN login, or a manager-minted
+// field-work session) is the most recent deliberate sign-in, so it
+// wins over a passive device binding saved on the same phone —
+// otherwise a phone bound to one employee would silently shadow
+// whoever actually logged in (and apply THAT employee's tap gate).
+// Device-only and session-only requests are unaffected.
+const currentEmployee = (req) => sessionEmployee(req) || deviceEmployee(req);
 // Field-work sessions are ordinary employee sessions minted by the
 // manager for his own field profile (POST /api/manager/field-session).
 // They carry a mode — 'gc' or 'janitor' — that shapes THIS session's
@@ -112,11 +118,17 @@ const fieldModeOf = (req) => { const s = sessionRecord(req); return s && s.field
 // when the field profile's record is GC team — the mode is the point).
 const woBlocked = (req, emp) => isJanitorial(emp) || fieldModeOf(req) === 'janitor';
 // Tag-tap gate for clock-in / clock-out at tagged sites: the fresh
-// tap requirement binds ONLY Janitorial sessions — a Janitorial-team
-// employee, or a field-work session in janitor mode. GC sessions
-// (GC team, or Rafael in GC mode) punch with photo + in-fence GPS
-// only; the geofence itself applies to everyone, tap or not.
-const tapRequiredFor = (req, emp) => isJanitorial(emp) || fieldModeOf(req) === 'janitor';
+// tap requirement binds ONLY Janitorial sessions. For a field-work
+// session the MODE alone decides (GC mode = GC rules, even when the
+// field record's own team is Janitorial; janitor mode = tap, even on
+// a GC record) — the mode is what Rafael picked for this session.
+// For ordinary sessions the record's team decides. GC sessions punch
+// with photo + in-fence GPS only; the geofence applies to everyone.
+const tapRequiredFor = (req, emp) => {
+  const mode = fieldModeOf(req);
+  if (mode) return mode === 'janitor';
+  return isJanitorial(emp);
+};
 // PIN login lockout: after 5 consecutive wrong PINs for one employee,
 // PIN login for that employee locks for 5 minutes.
 const pinLoginFails = new Map(); // employeeId -> {count, lockedUntil}
@@ -180,7 +192,7 @@ function selfPayloadFor(req, e) {
   // Whether THIS session must tap the site tag to clock in/out
   // (Janitorial sessions only — see tapRequiredFor). A boolean, never
   // a team name: employees still see no team names anywhere.
-  return { ...base, tagTapRequired: isJanitorial(e) || mode === 'janitor' };
+  return { ...base, tagTapRequired: tapRequiredFor(req, e) };
 }
 // Sites carry their customer's NAME for display (employee payloads
 // included) — never the customer's contact details, which stay
@@ -1124,7 +1136,7 @@ async function handle(req, res) {
     if (p === '/api/punch' && method === 'POST') {
       const b = await readBody(req);
       const site = db.sites.find((s) => s.id === b.siteId && s.active);
-      if (!site) return err(res, 400, 'Pick a job site first (tap the site tag).');
+      if (!site) return err(res, 400, 'Pick a job site first.');
       // A site whose location was never set (the auto-created site of
       // a single-site customer) has null coordinates — never compute a
       // distance against them (null would silently behave like 0,0).
@@ -1593,7 +1605,7 @@ async function handle(req, res) {
       employeeSessions.set(tok, { employeeId: emp.id, expiresAt: Date.now() + 12 * 3600000, fieldMode: b.mode });
       logHistory({ ...mgrActor, entityType: 'manager', entityId: emp.id, entityTitle: emp.name, action: 'field_session_started', changes: { mode: { from: null, to: b.mode } } });
       store.save();
-      return send(res, 200, { employee: { ...pubEmployeeSelf(emp, b.mode === 'gc'), fieldMode: b.mode, tagTapRequired: isJanitorial(emp) || b.mode === 'janitor' }, mode: b.mode }, { 'Set-Cookie': `emp=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=43200` });
+      return send(res, 200, { employee: { ...pubEmployeeSelf(emp, b.mode === 'gc'), fieldMode: b.mode, tagTapRequired: b.mode === 'janitor' }, mode: b.mode }, { 'Set-Cookie': `emp=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=43200` });
     }
     // employees
     if (p === '/api/manager/employees' && method === 'GET') return ok(res, { employees: db.employees.map(pubEmployee) });
@@ -2321,7 +2333,10 @@ async function handle(req, res) {
   if (!file.startsWith(pub) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
     file = path.join(pub, 'index.html'); // SPA fallback (keeps ?tag= / ?me= URLs working)
   }
-  res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+  // App code must never sit stale on a phone: no-cache forces the
+  // browser / service worker to revalidate the shell, JS and CSS on
+  // every load, so a deployed fix actually reaches devices.
+  res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
   res.end(fs.readFileSync(file));
 }
 

@@ -9,7 +9,23 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**719 checks passed, 0 failed.**
+**737 checks passed, 0 failed.**
+
+- **NFC tap regression (GC must never be tap-gated):** a request
+  carrying BOTH a janitorial device token and a GC PIN-login session
+  resolves to the GC session — `/api/me` identity + `tagTapRequired:
+  false`, and clock-in/out at tagged Oakwood succeed with no tap as
+  the GC employee (device-only requests still resolve to the device
+  owner). On a seeded server whose field record is on the
+  **Janitorial team**, a GC-mode field session reports
+  `tagTapRequired: false` and punches in/out at a tagged site with
+  no tap, while janitor mode on the same record stays tap-gated
+  (403 `tag_tap_required`) — the mode governs. Static shell checks:
+  `GET /` and `GET /app.js` carry `Cache-Control: no-cache`; the
+  served app.js renders the Scan NFC button only for tap-gated
+  sessions and checks the explicit session before the device
+  binding at boot; `sw.js` uses the versioned `clockin-v2` cache
+  with activate-time deletion of old caches.
 
 ## What was verified
 

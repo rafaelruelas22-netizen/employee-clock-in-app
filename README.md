@@ -99,7 +99,17 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   that site's tag within the last **5 minutes** — the tap proves the
   employee is physically at the tag. **GC sessions never need a
   tap** (GC team, or the manager in GC field mode): they punch with
-  photo + in-fence GPS alone. The geofence applies to everyone, tap
+  photo + in-fence GPS alone. For field-work sessions the MODE alone
+  governs the gate — GC mode never requires a tap even when the
+  field record's own team is Janitorial, and janitor mode always
+  does. Credential precedence matches: an explicit session (PIN
+  login or field-work mint) wins over a device binding saved on the
+  same phone, so a phone bound to a tap-gated employee can never
+  shadow a GC login. The app shell is served with
+  `Cache-Control: no-cache` and the service-worker cache is
+  versioned (`clockin-v2`, old caches deleted on activate), so a
+  deployed fix actually reaches phones instead of a stale app.js
+  lingering. The geofence applies to everyone, tap
   or not. Each tap authorizes exactly **one** punch: a successful
   punch consumes it, so clocking out needs its own fresh tap. The
   tap is registered automatically (`POST /api/tag-tap`, which
