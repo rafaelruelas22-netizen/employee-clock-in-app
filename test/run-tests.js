@@ -3,6 +3,7 @@
 // Spawns the real server on a test port with a throwaway DATA_DIR,
 // then drives it exactly the way phones and the manager browser would.
 const { spawn, execFileSync } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
@@ -132,16 +133,24 @@ async function main() {
 
     console.log('\n— Punch rules: photo, geofence, sequence —');
     const punch = (body) => req('/api/punch', { method: 'POST', device, body });
+    // Oakwood is a TAGGED site: clock-in/out need a fresh registered tap
+    // (POST /api/tag-tap, what the client sends on a tag event). The
+    // rejection checks below run BEFORE any tap exists — they still get
+    // their own errors because the tap gate is checked last.
+    const tap = () => req('/api/tag-tap', { method: 'POST', device, body: { tag: oakwood.tagId } });
     r = await punch({ type: 'in', siteId: oakwood.id, ...INSIDE });
     check('punch without photo rejected', r.status === 400 && /photo/i.test(r.data.error));
     r = await punch({ type: 'in', siteId: oakwood.id, ...OUTSIDE, photo: JPEG });
     check('clock-in OUTSIDE geofence rejected', r.status === 403 && /Outside the geofence/.test(r.data.error), JSON.stringify(r.data));
     r = await punch({ type: 'in', siteId: oakwood.id, photo: JPEG });
     check('punch without GPS rejected', r.status === 400);
+    r = await tap();
+    check('tag tap registers for Oakwood', r.status === 200 && r.data.site.id === oakwood.id, JSON.stringify(r.data));
     r = await punch({ type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG });
     check('clock-in inside fence with photo succeeds', r.status === 200 && r.data.punch.withinFence === true && !!r.data.punch.photoUrl, JSON.stringify(r.data));
     r = await punch({ type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG });
     check('double clock-in rejected by state machine', r.status === 409);
+    await tap(); // the clock-out below needs its own fresh tap
     for (const t of ['lunch_start', 'lunch_end', 'break_start', 'break_end', 'out']) {
       r = await punch({ type: t, siteId: oakwood.id, ...INSIDE, photo: JPEG });
       check(`punch ${t} succeeds`, r.status === 200, JSON.stringify(r.data));
@@ -183,6 +192,7 @@ async function main() {
     r = await req('/api/manager/test-alert', { method: 'POST', cookie });
     check('test alert reports success', r.status === 200 && r.data.ok === true, JSON.stringify(r.data));
     check('test alert POSTed to the topic', await waitFor(() => ntfyPosts.some((x, i) => i >= before && x.url === '/' + topic && x.body === 'Test alert from your Clock In app')));
+    await tap();
     r = await punch({ type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG });
     check('inside-fence clock-in still succeeds after alerts checks', r.status === 200);
     r = await req('/api/manager/attempts', { cookie });
@@ -191,6 +201,7 @@ async function main() {
     check('cleanup manager clock-out succeeds', r.status === 200);
 
     console.log('\n— Manager clock-out (forgot to clock out) —');
+    await tap();
     r = await punch({ type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG });
     check('clock-in again succeeds', r.status === 200);
     r = await req('/api/manager/board', { cookie });
@@ -211,10 +222,14 @@ async function main() {
     const pinToken = new URL(r.data.link).searchParams.get('me');
     r = await req('/api/bind', { method: 'POST', body: { token: pinToken } });
     const pinDevice = r.data.deviceToken;
+    const pinTap = () => req('/api/tag-tap', { method: 'POST', device: pinDevice, body: { tag: oakwood.tagId } });
+    await pinTap();
     r = await req('/api/punch', { method: 'POST', device: pinDevice, body: { type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG } });
     check('punch with NO pin field succeeds for a PIN-having employee (device token)', r.status === 200, JSON.stringify(r.data));
+    await pinTap();
     r = await req('/api/punch', { method: 'POST', device: pinDevice, body: { type: 'out', siteId: oakwood.id, ...INSIDE, photo: JPEG, pin: '9999' } });
     check('punch with a WRONG pin value in the body still succeeds (field ignored)', r.status === 200, JSON.stringify(r.data));
+    await pinTap();
     r = await req('/api/punch', { method: 'POST', device: pinDevice, body: { type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG } });
     check('PIN employee can clock back in (setup for manager clock-out check)', r.status === 200);
     r = await req('/api/manager/clock-out', { method: 'POST', cookie, body: { employeeId: pinEmp.id, ts: Date.now() + 60000 } });
@@ -275,6 +290,7 @@ async function main() {
     r = await req('/api/bind', { method: 'POST', body: { token: new URL(r.data.link).searchParams.get('me') } });
     const ordDevice = r.data.deviceToken;
     const opunch = (body) => req('/api/punch', { method: 'POST', device: ordDevice, body });
+    await req('/api/tag-tap', { method: 'POST', device: ordDevice, body: { tag: oakwood.tagId } });
     r = await opunch({ type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG });
     check('order-test clock-in succeeds', r.status === 200);
     const inPunchId = r.data.punch.id;
@@ -724,8 +740,10 @@ async function main() {
     check('session punch without photo rejected (photo still enforced)', r.status === 400 && /photo/i.test(r.data.error), JSON.stringify(r.data));
     r = await req('/api/punch', { method: 'POST', cookie: empCookie, body: { type: 'in', siteId: oakwood.id, ...OUTSIDE, photo: JPEG } });
     check('session punch outside geofence rejected (geofence still enforced)', r.status === 403, JSON.stringify(r.data));
+    await req('/api/tag-tap', { method: 'POST', cookie: empCookie, body: { tag: oakwood.tagId } });
     r = await req('/api/punch', { method: 'POST', cookie: empCookie, body: { type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG } });
     check('session punch inside fence with photo and NO pin field succeeds (PIN is login-only)', r.status === 200, JSON.stringify(r.data));
+    await req('/api/tag-tap', { method: 'POST', cookie: empCookie, body: { tag: oakwood.tagId } });
     r = await req('/api/punch', { method: 'POST', cookie: empCookie, body: { type: 'out', siteId: oakwood.id, ...INSIDE, photo: JPEG, pin: '0000' } });
     check('session clock-out with a wrong pin value in the body still succeeds (field ignored)', r.status === 200, JSON.stringify(r.data));
     r = await req('/api/manager/employees', { method: 'POST', cookie, body: { name: 'Link Worker', pin: '5555' } });
@@ -985,6 +1003,7 @@ async function main() {
     r = await req('/api/bind', { method: 'POST', body: { token: new URL(r.data.link).searchParams.get('me') } });
     const seqDevice = r.data.deviceToken;
     const spunch = (body) => req('/api/punch', { method: 'POST', device: seqDevice, body });
+    await req('/api/tag-tap', { method: 'POST', device: seqDevice, body: { tag: oakwood.tagId } });
     r = await spunch({ type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG });
     const seqInId = r.data.punch.id;
     r = await spunch({ type: 'break_start', siteId: oakwood.id, ...INSIDE, photo: JPEG });
@@ -1294,8 +1313,10 @@ async function main() {
     check('janitorial (PIN session): WO draft save refused 403', r.status === 403);
 
     // Janitorial keeps everything that is NOT a work order.
+    await req('/api/tag-tap', { method: 'POST', device: janDevice, body: { tag: oakwood.tagId } });
     r = await req('/api/punch', { method: 'POST', device: janDevice, body: { type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG, pin: '4321' } });
     check('janitorial can still clock in', r.status === 200, JSON.stringify(r.data));
+    await req('/api/tag-tap', { method: 'POST', device: janDevice, body: { tag: oakwood.tagId } });
     r = await req('/api/punch', { method: 'POST', device: janDevice, body: { type: 'out', siteId: oakwood.id, ...INSIDE, photo: JPEG, pin: '4321' } });
     check('janitorial can still clock out', r.status === 200);
     r = await req('/api/reports', { method: 'POST', device: janDevice, body: { siteId: oakwood.id, title: 'Lobby trash full', body: 'Needs pickup.' } });
@@ -1375,6 +1396,9 @@ async function main() {
     check('app.js: Clock In punch card has no PIN field either', !appJs.includes('id="pin"') && !appJs.includes("$('#pin')") && !appJs.includes('pin: me.employee.hasPin'));
     check('app.js: flow cancel/back discard the held photo and restore the plain Clock In tab', appJs.includes('function cancelTagFlow') && appJs.includes('tagFlow = null') && appJs.includes('data-flow-cancel'));
     check('app.js: without a tag the normal Clock In punch card is untouched', appJs.includes('tagFlow ? tagFlowHtml(tagFlow)') && appJs.includes('id="punchCard"') && appJs.includes('data-punch'));
+    check('app.js: tag events register the tap server-side (both the ?tag= load and the in-page scan)', (appJs.match(/api\('\/api\/tag-tap'/g) || []).length >= 2);
+    check('app.js: punch card shows the tap hint at tagged sites + the done screen repeats it', appJs.includes('tagTapNote') && appJs.includes('tagTapDone') && appJs.includes('site.tagId ?'));
+    check('app.js: a tag_tap_required refusal surfaces the in-page scan action', appJs.includes("e.code === 'tag_tap_required'") && appJs.includes('punchScanBtn'));
     // The flow's exact server contract over a PIN session — the path an
     // unlinked phone takes after logging in with a tag still pending:
     // resolve the tag, then punch with the held photo + chosen type
@@ -1386,10 +1410,124 @@ async function main() {
     check('flow worker PIN login succeeds (emp= session)', r.status === 200 && flowCookie.startsWith('emp='), JSON.stringify(r.data));
     r = await req('/api/resolve-tag?tag=' + encodeURIComponent(oakwood.tagId), { cookie: flowCookie });
     check('pending tag resolves to Oakwood for the PIN session', r.status === 200 && r.data.site.id === oakwood.id, JSON.stringify(r.data));
+    // The real client registers the tap (POST /api/tag-tap) on the same
+    // tag event that arms the flow — that tap authorizes the clock-in.
+    r = await req('/api/tag-tap', { method: 'POST', cookie: flowCookie, body: { tag: oakwood.tagId } });
+    check('flow contract: the tag event registers a tap for the session', r.status === 200 && r.data.site.id === oakwood.id, JSON.stringify(r.data));
     r = await req('/api/punch', { method: 'POST', cookie: flowCookie, body: { type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG } });
     check('flow contract: session clock-in with held photo and NO pin succeeds at the tag site', r.status === 200 && r.data.punch.type === 'in' && r.data.punch.siteName === 'Oakwood Club', JSON.stringify(r.data));
+    await req('/api/tag-tap', { method: 'POST', cookie: flowCookie, body: { tag: oakwood.tagId } });
     r = await req('/api/punch', { method: 'POST', cookie: flowCookie, body: { type: 'out', siteId: oakwood.id, ...INSIDE, photo: JPEG } });
     check('flow contract: session clock-out succeeds, status back to off', r.status === 200 && r.data.status === 'off', JSON.stringify(r.data));
+
+    console.log('\n— Tag tap required for clock-in / clock-out —');
+    // A fresh employee + a second tagged site + an untagged site, all at
+    // the Oakwood center coordinates so INSIDE is in-fence everywhere.
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Tap Worker' } });
+    const tapEmp = r.data.employee;
+    r = await req(`/api/manager/employees/${tapEmp.id}/link`, { cookie: mc });
+    r = await req('/api/bind', { method: 'POST', body: { token: new URL(r.data.link).searchParams.get('me') } });
+    const tapDevice = r.data.deviceToken;
+    const tpunch = (body, cred) => req('/api/punch', { method: 'POST', ...(cred || { device: tapDevice }), body });
+    const ttap = (tag, cred) => req('/api/tag-tap', { method: 'POST', ...(cred || { device: tapDevice }), body: { tag } });
+    r = await req('/api/manager/sites', { method: 'POST', cookie: mc, body: { name: 'Tagged Site B', lat: INSIDE.lat, lng: INSIDE.lng, radiusFt: 500, tagId: 'TAG-B-001' } });
+    const siteB2 = r.data.site;
+    check('second tagged site created', r.status === 200 && siteB2.tagId === 'TAG-B-001', JSON.stringify(r.data));
+    r = await req('/api/manager/sites', { method: 'POST', cookie: mc, body: { name: 'Open Site', lat: INSIDE.lat, lng: INSIDE.lng, radiusFt: 500 } });
+    const openSite = r.data.site;
+    check('untagged site created (no tagId)', r.status === 200 && !openSite.tagId, JSON.stringify(r.data));
+    r = await req('/api/tag-tap', { method: 'POST', body: { tag: oakwood.tagId } });
+    check('tag-tap without an employee credential → 401', r.status === 401, JSON.stringify(r.data));
+    r = await ttap('NO-SUCH-TAG');
+    check('tag-tap with an unknown tag → 404', r.status === 404, JSON.stringify(r.data));
+    r = await tpunch({ type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG });
+    check('clock-in at a tagged site WITHOUT a tap → 403 tag_tap_required', r.status === 403 && r.data.code === 'tag_tap_required' && /Tap the site's NFC tag/.test(r.data.error), JSON.stringify(r.data));
+    r = await ttap(oakwood.tagId);
+    check('tag-tap registers and returns the resolved site', r.status === 200 && r.data.site.id === oakwood.id, JSON.stringify(r.data));
+    r = await tpunch({ type: 'in', siteId: oakwood.id, ...OUTSIDE, photo: JPEG });
+    check('out-of-fence clock-in still rejected by the geofence', r.status === 403 && /Outside the geofence/.test(r.data.error), JSON.stringify(r.data));
+    r = await tpunch({ type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG });
+    check('the SAME tap still works after the fence rejection (rejections never consume a tap)', r.status === 200, JSON.stringify(r.data));
+    for (const t of ['lunch_start', 'lunch_end', 'break_start', 'break_end']) {
+      r = await tpunch({ type: t, siteId: oakwood.id, ...INSIDE, photo: JPEG });
+      check(`${t} at a tagged site succeeds with NO tap`, r.status === 200, JSON.stringify(r.data));
+    }
+    r = await tpunch({ type: 'out', siteId: oakwood.id, ...INSIDE, photo: JPEG });
+    check('clock-out reusing the consumed tap → 403 tag_tap_required (one tap = one punch)', r.status === 403 && r.data.code === 'tag_tap_required', JSON.stringify(r.data));
+    await ttap(oakwood.tagId);
+    r = await tpunch({ type: 'out', siteId: oakwood.id, ...INSIDE, photo: JPEG });
+    check('clock-out succeeds after a fresh tap', r.status === 200 && r.data.status === 'off', JSON.stringify(r.data));
+    r = await ttap('TAG-B-001');
+    check('tap for site B registers against site B', r.status === 200 && r.data.site.id === siteB2.id, JSON.stringify(r.data));
+    r = await tpunch({ type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG });
+    check('a site-B tap does NOT authorize a clock-in at Oakwood', r.status === 403 && r.data.code === 'tag_tap_required', JSON.stringify(r.data));
+    r = await tpunch({ type: 'in', siteId: siteB2.id, ...INSIDE, photo: JPEG });
+    check('...but it does authorize the clock-in at site B', r.status === 200, JSON.stringify(r.data));
+    await ttap('TAG-B-001');
+    r = await tpunch({ type: 'out', siteId: siteB2.id, ...INSIDE, photo: JPEG });
+    check('site B clock-out succeeds with its own fresh tap', r.status === 200, JSON.stringify(r.data));
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Tap Worker Two' } });
+    const tapEmp2 = r.data.employee;
+    r = await req(`/api/manager/employees/${tapEmp2.id}/link`, { cookie: mc });
+    r = await req('/api/bind', { method: 'POST', body: { token: new URL(r.data.link).searchParams.get('me') } });
+    const tapDevice2 = r.data.deviceToken;
+    await ttap(oakwood.tagId, { device: tapDevice2 });
+    r = await tpunch({ type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG });
+    check("another employee's tap does NOT authorize my clock-in", r.status === 403 && r.data.code === 'tag_tap_required', JSON.stringify(r.data));
+    r = await tpunch({ type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG }, { device: tapDevice2 });
+    check('...while the tap owner clocks in fine', r.status === 200, JSON.stringify(r.data));
+    await ttap(oakwood.tagId, { device: tapDevice2 });
+    r = await tpunch({ type: 'out', siteId: oakwood.id, ...INSIDE, photo: JPEG }, { device: tapDevice2 });
+    check('tap owner clocks back out with a fresh tap', r.status === 200, JSON.stringify(r.data));
+    r = await tpunch({ type: 'in', siteId: openSite.id, ...INSIDE, photo: JPEG });
+    check('clock-in at an UNTAGGED site succeeds with no tap (as before)', r.status === 200, JSON.stringify(r.data));
+    r = await tpunch({ type: 'out', siteId: openSite.id, ...INSIDE, photo: JPEG });
+    check('clock-out at an UNTAGGED site succeeds with no tap (as before)', r.status === 200, JSON.stringify(r.data));
+    r = await req('/api/manager/punches', { method: 'POST', cookie: mc, body: { employeeId: tapEmp.id, siteId: oakwood.id, type: 'in', ts: Date.now() - 3600000, note: 'tap-exempt check' } });
+    check('manager missed-punch clock-in at a tagged site needs no tap (exempt)', r.status === 200 && r.data.punch.managerEntry === true, JSON.stringify(r.data));
+    r = await req('/api/manager/clock-out', { method: 'POST', cookie: mc, body: { employeeId: tapEmp.id, ts: Date.now() - 3500000 } });
+    check('manager clock-out at a tagged site needs no tap (exempt)', r.status === 200, JSON.stringify(r.data));
+
+    console.log('\n— Tag tap expiry (seeded server, 6-minute-old tap) —');
+    const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+    const oldDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clockin-oldtap-'));
+    fs.writeFileSync(path.join(oldDir, 'db.json'), JSON.stringify({
+      nextId: 100, seq: 0, managerPasswordHash: null,
+      employees: [{ id: 1, name: 'Old Tap', role: '', team: 'gc', active: true, pinHash: null, linkToken: 'seeded', deviceTokens: [{ hash: sha256('old-device-token'), createdAt: Date.now() }], lang: 'en' }],
+      customers: [],
+      sites: [{ id: 1, name: 'Old Tagged', address: '', lat: INSIDE.lat, lng: INSIDE.lng, radiusFt: 500, tagId: 'OLD-TAG', active: true, customerId: null }],
+      punches: [], shifts: [], attempts: [], reports: [], workOrders: [], jobSessions: [], receipts: [], woPhotos: [], drafts: [], history: [],
+      tagTaps: [{ id: 1, employeeId: 1, siteId: 1, at: Date.now() - 6 * 60000, usedAt: null }],
+      settings: {},
+    }));
+    const child2 = spawn('node', [path.join(__dirname, '..', 'server.js')], {
+      env: { ...process.env, PORT: '18744', DATA_DIR: oldDir, APP_TIMEZONE: 'America/Los_Angeles', PUBLIC_BASE_URL: 'http://127.0.0.1:18744' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    child2.stderr.on('data', (d) => process.stderr.write('[server2] ' + d));
+    try {
+      let up2 = false;
+      for (let i = 0; i < 50 && !up2; i++) {
+        try { const rr = await fetch('http://127.0.0.1:18744/api/config'); up2 = rr.ok; } catch { await new Promise((r) => setTimeout(r, 200)); }
+      }
+      check('expiry-test server started', up2);
+      const oldReq = async (pathname, opts = {}) => {
+        const rr = await fetch('http://127.0.0.1:18744' + pathname, {
+          method: opts.method || 'GET',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Device old-device-token' },
+          body: opts.body ? JSON.stringify(opts.body) : undefined,
+        });
+        const text = await rr.text();
+        let data; try { data = JSON.parse(text); } catch { data = text; }
+        return { status: rr.status, data };
+      };
+      let r2 = await oldReq('/api/punch', { method: 'POST', body: { type: 'in', siteId: 1, ...INSIDE, photo: JPEG } });
+      check('a tap older than 5 minutes does NOT authorize a clock-in', r2.status === 403 && r2.data.code === 'tag_tap_required', JSON.stringify(r2.data));
+      r2 = await oldReq('/api/tag-tap', { method: 'POST', body: { tag: 'OLD-TAG' } });
+      check('a fresh tap registers on the seeded server', r2.status === 200 && r2.data.site.id === 1, JSON.stringify(r2.data));
+      r2 = await oldReq('/api/punch', { method: 'POST', body: { type: 'in', siteId: 1, ...INSIDE, photo: JPEG } });
+      check('...and the fresh tap authorizes the clock-in', r2.status === 200, JSON.stringify(r2.data));
+    } finally { child2.kill(); }
 
     console.log('\n— Frontend serves —');
     const home = await fetch(BASE + '/');

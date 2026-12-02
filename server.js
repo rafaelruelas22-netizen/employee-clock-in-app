@@ -30,6 +30,7 @@ const DATA_DIR = process.env.DATA_DIR
 const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || '').replace(/\/$/, '');
 const TIMEZONE = process.env.APP_TIMEZONE || 'America/Los_Angeles';
 const NTFY_BASE_URL = (process.env.NTFY_BASE_URL || 'https://ntfy.sh').replace(/\/$/, '');
+const TAG_TAP_WINDOW_MS = 5 * 60000; // a fresh NFC tag tap authorizes one clock-in/out at a tagged site for 5 minutes
 
 const store = new Store(DATA_DIR);
 const db = store.db;
@@ -300,6 +301,15 @@ function monitorKey() {
 }
 monitorKey(); // generate + persist on first start
 
+// Resolve an NFC tag string to its site: exact tagId match first, then
+// a case-insensitive one (in-page scan serials don't always arrive in
+// the stored tag's casing). Used by /api/resolve-tag and /api/tag-tap.
+function siteForTag(tag) {
+  if (!tag) return null;
+  return db.sites.find((s) => s.active && s.tagId && s.tagId === tag)
+    || db.sites.find((s) => s.active && s.tagId && s.tagId.toUpperCase() === String(tag).toUpperCase())
+    || null;
+}
 const empName = (id) => (db.employees.find((e) => e.id === id) || {}).name || '(removed)';
 const siteName = (id) => (db.sites.find((s) => s.id === id) || {}).name || '(removed)';
 const customerName = (id) => {
@@ -927,13 +937,31 @@ async function handle(req, res) {
   }
 
   // ----- employee endpoints (device token OR PIN-login session) -----
-  if (p.startsWith('/api/me') || p === '/api/punch' || p === '/api/sites' || p === '/api/resolve-tag' || p === '/api/reports') {
+  if (p.startsWith('/api/me') || p === '/api/punch' || p === '/api/sites' || p === '/api/resolve-tag' || p === '/api/tag-tap' || p === '/api/reports') {
     const emp = currentEmployee(req);
     if (!emp) return err(res, 401, 'This phone is not linked yet.');
     if (p === '/api/sites') return ok(res, { sites: db.sites.filter((s) => s.active).map(pubSite) });
     if (p === '/api/resolve-tag') {
-      const site = db.sites.find((s) => s.active && s.tagId && s.tagId === url.searchParams.get('tag'));
+      const site = siteForTag(url.searchParams.get('tag'));
       return site ? ok(res, { site: pubSite(site) }) : err(res, 404, 'That tag does not match a job site.');
+    }
+    // Register an NFC tag tap for this employee. The client calls this
+    // whenever a tag event happens (the ?tag= page load that the tap
+    // itself opens, an in-page Android scan, or the pending tag after a
+    // PIN login). The server resolves the tag — a client-supplied site
+    // is never trusted on its own. A fresh unused tap is what authorizes
+    // one clock-in / clock-out at that tagged site (see /api/punch).
+    if (p === '/api/tag-tap' && method === 'POST') {
+      const b = await readBody(req);
+      const site = siteForTag(b.tag);
+      if (!site) return err(res, 404, 'That tag does not match a job site.');
+      if (!Array.isArray(db.tagTaps)) db.tagTaps = [];
+      const cutoff = Date.now() - 60 * 60000; // prune stale taps opportunistically
+      db.tagTaps = db.tagTaps.filter((t) => t.at >= cutoff);
+      const tap = { id: store.id(), employeeId: emp.id, siteId: site.id, at: Date.now(), usedAt: null };
+      db.tagTaps.push(tap);
+      store.save();
+      return ok(res, { site: pubSite(site), tapAt: tap.at });
     }
     if (p === '/api/me') {
       const st = statusOf(emp.id);
@@ -999,6 +1027,29 @@ async function handle(req, res) {
         logAttempt(emp, site, b, dist); // record + alert before refusing
         return err(res, 403, `Outside the geofence for ${site.name}: you're ${dist.toLocaleString()} ft away (limit ${site.radiusFt} ft). Punch refused.`);
       }
+      // Clock-in / clock-out at a TAGGED site also require a fresh NFC
+      // tag tap by THIS employee at THIS site (registered via
+      // /api/tag-tap when the tag opened the app or was scanned in
+      // page) — the tap proves the employee is physically at the tag.
+      // One tap authorizes one punch, and it is consumed only once the
+      // punch actually succeeds: every rejection above (transition,
+      // photo, GPS, fence) leaves the tap untouched. Lunch/break
+      // punches never need a tap, and neither do untagged sites.
+      // Manager-entered punches never pass through this endpoint
+      // (they use /api/manager/*), so they are exempt by construction.
+      let freshTap = null;
+      if ((b.type === 'in' || b.type === 'out') && site.tagId) {
+        const cutoff = Date.now() - TAG_TAP_WINDOW_MS;
+        freshTap = (Array.isArray(db.tagTaps) ? db.tagTaps : [])
+          .filter((t) => t.employeeId === emp.id && t.siteId === site.id && !t.usedAt && t.at >= cutoff)
+          .sort((a, z) => z.at - a.at)[0] || null;
+        if (!freshTap) {
+          return send(res, 403, {
+            error: `Tap the site's NFC tag to ${b.type === 'in' ? 'clock in' : 'clock out'} — the tap proves you're on site.`,
+            code: 'tag_tap_required',
+          });
+        }
+      }
       const punch = addPunch({
         employeeId: emp.id, siteId: site.id, type: b.type, ts: Date.now(),
         note: '', photoFile: null, distanceFt: dist, withinFence: true, managerEntry: false,
@@ -1006,6 +1057,7 @@ async function handle(req, res) {
       const photoFile = savePhoto(punch.id, String(b.photo).replace(/^data:image\/\w+;base64,/, ''));
       if (!photoFile) { db.punches = db.punches.filter((x) => x.id !== punch.id); store.save(); return err(res, 400, "That photo couldn't be read — please retake it."); }
       punch.photoFile = photoFile;
+      if (freshTap) freshTap.usedAt = Date.now(); // one tap = one punch, consumed on success only
       store.save();
       return ok(res, { punch: pubPunch(punch), status: statusOf(emp.id).status });
     }

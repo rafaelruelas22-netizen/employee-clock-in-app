@@ -9,7 +9,7 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**484 checks passed, 0 failed.**
+**518 checks passed, 0 failed.**
 
 ## What was verified
 
@@ -35,6 +35,28 @@ server over HTTP the way phones and the manager browser would.
   the physical NFC tap/scan, and the step-to-step DOM flow in a live
   browser — those remain manual-test items, as with all real-device
   behavior in this app.
+- **Tag tap required for clock-in / clock-out, 34 checks:** at a
+  tagged site, clock-in **without a registered tap** is refused with
+  `403` + code `tag_tap_required`; after `POST /api/tag-tap` the
+  clock-in succeeds and **consumes** the tap (a clock-out on the same
+  tap is refused; a fresh tap lets it through). An **out-of-fence
+  rejection does not consume the tap** — the same tap authorizes the
+  retry inside the fence. **Lunch/break punches need no tap** at all.
+  A tap for one tagged site does not authorize a punch at another,
+  and one employee's tap never authorizes another employee's punch.
+  Sites **without a Tag ID** punch in/out with no tap, exactly as
+  before, and **manager-entered punches are exempt** (missed-punch
+  clock-in and manager clock-out at a tagged site succeed with no
+  tap). `POST /api/tag-tap` requires an employee credential (401
+  without) and rejects an unknown tag (404). Expiry is proven on a
+  **second, pre-seeded server** whose database holds a tap backdated
+  by 6 minutes: the punch is refused `tag_tap_required`, a fresh tap
+  registers, and the punch then succeeds. Client wiring is asserted
+  on the served `app.js` (both tag events call `/api/tag-tap`, the
+  punch card shows the tap hint at tagged sites, the done screen
+  repeats it, and a `tag_tap_required` refusal surfaces the in-page
+  scan action). Existing in/out success checks at Oakwood now
+  register a tap first, mirroring the real client.
 - **Manager auth & seed:** wrong password rejected; login with the env
   `MANAGER_PASSWORD` works; Oakwood Club is seeded with lng **−122.1491**
   (negative), Tag ID `53:02:59:4D:74:00:01`, radius 500.
@@ -49,7 +71,10 @@ server over HTTP the way phones and the manager browser would.
   `withinFence=true` and a stored photo; double clock-in rejected by the
   state machine; full sequence **in → lunch_start → lunch_end →
   break_start → break_end → out** all succeed; status returns to off;
-  all 6 punches recorded for the day.
+  all 6 punches recorded for the day. (Oakwood is a tagged site, so the
+  clock-in/out here register a tag tap first; the rejection checks run
+  tap-free and still get their own errors because the tap gate is
+  checked after transition/photo/GPS/fence.)
 - **Manager board & clock-out:** on-site list shows the employee with a
   clock-in photo; the manager can fetch the photo over HTTP (image
   content type); **manager clock-out succeeds** as a `MANAGER OVERRIDE`
