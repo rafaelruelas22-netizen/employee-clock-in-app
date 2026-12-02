@@ -53,10 +53,13 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   (tag tap, Android in-app NFC scan, or the site picker), taps **Clock In /
   Lunch / Break / Clock Out**, takes a **front-camera photo** (required —
   the punch will not complete without it, and the server rejects photo-less
-  punches), enters their **PIN** if the manager set one, and the server
-  checks their **GPS against the site's geofence — outside the radius is
-  refused** for every punch type, clock-in included. Distance and the
-  inside/outside verdict are stored on the record.
+  punches), and the server checks their **GPS against the site's
+  geofence — outside the radius is refused** for every punch type,
+  clock-in included. Distance and the inside/outside verdict are stored
+  on the record. **The employee's PIN is a login credential only** —
+  it is never asked for at a punch or anywhere else inside the app;
+  a linked phone (device token) or a PIN-login session is the
+  credential, plus the photo and the in-fence GPS fix.
 - **Tag flow (guided quick punch):** when a tag event resolves a site —
   the page loads with a `?tag=` link (an NFC tag tap) or an Android
   in-page NFC scan succeeds — and the phone is linked or a PIN session
@@ -70,14 +73,14 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
      a photo.
   2. **Pick the action** — big buttons for **only** the actions valid
      for the employee's current status (Clock in / Start lunch /
-     End lunch / Start break / End break / Clock out). Back/cancel
-     returns to the plain Clock In tab and discards the held photo.
-  3. **PIN** — only if the employee has one, exactly as in the manual
-     flow. On submit, GPS is read and the held photo rides along to
-     the same `/api/punch` endpoint with the same server checks —
-     outside the fence is refused and the attempt is logged with the
-     photo, as always.
-  4. **Done** — a confirmation screen ("Clocked in — Oakwood Club,
+     End lunch / Start break / End break / Clock out). Picking one
+     submits right away: GPS is read at that moment and the held photo
+     rides along to the same `/api/punch` endpoint with the same
+     server checks — outside the fence is refused and the attempt is
+     logged with the photo, as always. (There is no PIN step — the
+     PIN is used only to log in.) Back/cancel returns to the plain
+     Clock In tab and discards the held photo.
+  3. **Done** — a confirmation screen ("Clocked in — Oakwood Club,
      7:02 AM ✓"), then the app settles back to the normal Clock In tab
      showing the updated status (the **Done** button, or a few seconds
      on its own).
@@ -168,9 +171,9 @@ active employees; if two employees share a name, the one whose PIN
 verifies is the one logged in. Every failure — unknown name or wrong
 PIN — returns the same generic "Wrong name or PIN." The PINs are set
 by the manager in **Setup → Crew** (on Add employee, or later via
-Edit) — they are stored hashed and write-only, exactly like punch PINs
-(in fact it is the same PIN the employee already enters when punching,
-if one is set).
+Edit) — they are stored hashed and write-only. **The PIN is used only
+for this login**: nothing inside the app (punching, job clock, reports,
+receipts, completion) ever asks for it.
 
 - A successful login sets an **employee session cookie** (`emp=`,
   separate from the manager's `mgr=` cookie, 12 h) and the employee gets
@@ -198,8 +201,8 @@ attempt no longer disappears — it is recorded and the manager is alerted:
 - **What gets logged:** employee, site, punch type, time, GPS position,
   distance from the site vs. the fence radius, and the punch photo (when
   a valid one was supplied). Only geofence rejections are logged —
-  refusals for other reasons (missing photo, wrong PIN, double
-  clock-in) and successful inside-fence punches create no record.
+  refusals for other reasons (missing photo, double clock-in) and
+  successful inside-fence punches create no record.
   Attempts live in the same database (`attempts` in `db.json`) and show
   in the Manager view under **Outside-fence attempts**, newest first,
   with photo thumbnails.

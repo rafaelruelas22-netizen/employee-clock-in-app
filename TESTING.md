@@ -9,11 +9,11 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**482 checks passed, 0 failed.**
+**484 checks passed, 0 failed.**
 
 ## What was verified
 
-- **Tag flow (guided quick punch), 16 checks:** string-level checks on
+- **Tag flow (guided quick punch), 17 checks:** string-level checks on
   the served `app.js` prove the wiring — the flow state + `armTagFlow`
   exist; a resolved `?tag=` arms the flow **once per tag per page
   load** and an in-page NFC scan arms it too; the flow starts on the
@@ -23,14 +23,15 @@ server over HTTP the way phones and the manager browser would.
   the valid-actions table for the employee's current status; the
   resolved site name shows at the top of the flow; the flow's submit
   sends the **held photo with the chosen type** (and the tag's site)
-  to `/api/punch`; a PIN step appears only when the employee has a
-  PIN, followed by a done step; cancel discards the held photo; and
-  with no tag the normal Clock In punch card is untouched. The flow's
-  exact server contract is then exercised over a **PIN session** (the
-  path an unlinked phone takes after logging in with a tag pending):
-  PIN login succeeds, the pending tag resolves to Oakwood, and
-  clock-in/clock-out with held photo + PIN succeed, ending back at
-  status off. **Not** exercised headlessly: the real camera capture,
+  to `/api/punch`; the flow has **no PIN step** (the PIN is login-only)
+  — picking an action submits, followed by a done step; the normal
+  Clock In punch card has no PIN field either; cancel discards the
+  held photo; and with no tag the normal Clock In punch card is
+  untouched. The flow's exact server contract is then exercised over
+  a **PIN session** (the path an unlinked phone takes after logging
+  in with a tag pending): PIN login succeeds, the pending tag resolves
+  to Oakwood, and clock-in/clock-out with the held photo and **no PIN
+  in the punch** succeed, ending back at status off. **Not** exercised headlessly: the real camera capture,
   the physical NFC tap/scan, and the step-to-step DOM flow in a live
   browser — those remain manual-test items, as with all real-device
   behavior in this app.
@@ -54,8 +55,12 @@ server over HTTP the way phones and the manager browser would.
   content type); **manager clock-out succeeds** as a `MANAGER OVERRIDE`
   with no photo; a second clock-out for the same employee is refused
   ("isn't clocked in").
-- **PINs:** employee record exposes `hasPin` only (no hash/PIN fields);
-  punch without PIN rejected (401); punch with the correct PIN succeeds.
+- **PINs (login-only):** employee record exposes `hasPin` only (no
+  hash/PIN fields). The PIN gates **login only** — a punch by a
+  PIN-having employee succeeds with **no pin field** (device token and
+  PIN session alike), and a punch carrying a **wrong pin value** in the
+  body still succeeds (the field is ignored, never checked). Login
+  itself still requires the correct PIN (generic 401, lockout intact).
 - **Scheduler:** shift with end ≤ start **rejected**; create/update/delete
   work; names resolve; the employee's own schedule endpoint returns their
   shift.

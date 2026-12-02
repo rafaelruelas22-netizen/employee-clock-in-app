@@ -203,7 +203,7 @@ async function main() {
     r = await req('/api/manager/clock-out', { method: 'POST', cookie, body: { employeeId: emp.id } });
     check('second manager clock-out refused (not clocked in)', r.status === 409);
 
-    console.log('\n— PIN enforcement —');
+    console.log('\n— PIN is login-only (never gates a punch) —');
     r = await req('/api/manager/employees', { method: 'POST', cookie, body: { name: 'Pin Worker', pin: '1234' } });
     const pinEmp = r.data.employee;
     check('PIN not exposed in employee record', pinEmp.hasPin === true && !('pinHash' in pinEmp) && !('pin' in pinEmp));
@@ -212,9 +212,11 @@ async function main() {
     r = await req('/api/bind', { method: 'POST', body: { token: pinToken } });
     const pinDevice = r.data.deviceToken;
     r = await req('/api/punch', { method: 'POST', device: pinDevice, body: { type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG } });
-    check('punch without PIN rejected when PIN set', r.status === 401);
-    r = await req('/api/punch', { method: 'POST', device: pinDevice, body: { type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG, pin: '1234' } });
-    check('punch with correct PIN succeeds', r.status === 200);
+    check('punch with NO pin field succeeds for a PIN-having employee (device token)', r.status === 200, JSON.stringify(r.data));
+    r = await req('/api/punch', { method: 'POST', device: pinDevice, body: { type: 'out', siteId: oakwood.id, ...INSIDE, photo: JPEG, pin: '9999' } });
+    check('punch with a WRONG pin value in the body still succeeds (field ignored)', r.status === 200, JSON.stringify(r.data));
+    r = await req('/api/punch', { method: 'POST', device: pinDevice, body: { type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG } });
+    check('PIN employee can clock back in (setup for manager clock-out check)', r.status === 200);
     r = await req('/api/manager/clock-out', { method: 'POST', cookie, body: { employeeId: pinEmp.id, ts: Date.now() + 60000 } });
     check('manager clock-out for PIN employee succeeds', r.status === 200);
 
@@ -718,14 +720,14 @@ async function main() {
     check('employee session does NOT grant manager endpoints (401)', r.status === 401);
     r = await req('/api/manager/work-orders', { cookie: empCookie });
     check('employee session does NOT grant manager work orders (401)', r.status === 401);
-    r = await req('/api/punch', { method: 'POST', cookie: empCookie, body: { type: 'in', siteId: oakwood.id, ...INSIDE, pin: '1234' } });
+    r = await req('/api/punch', { method: 'POST', cookie: empCookie, body: { type: 'in', siteId: oakwood.id, ...INSIDE } });
     check('session punch without photo rejected (photo still enforced)', r.status === 400 && /photo/i.test(r.data.error), JSON.stringify(r.data));
-    r = await req('/api/punch', { method: 'POST', cookie: empCookie, body: { type: 'in', siteId: oakwood.id, ...OUTSIDE, photo: JPEG, pin: '1234' } });
+    r = await req('/api/punch', { method: 'POST', cookie: empCookie, body: { type: 'in', siteId: oakwood.id, ...OUTSIDE, photo: JPEG } });
     check('session punch outside geofence rejected (geofence still enforced)', r.status === 403, JSON.stringify(r.data));
-    r = await req('/api/punch', { method: 'POST', cookie: empCookie, body: { type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG, pin: '1234' } });
-    check('session punch inside fence with photo + PIN succeeds', r.status === 200, JSON.stringify(r.data));
-    r = await req('/api/punch', { method: 'POST', cookie: empCookie, body: { type: 'out', siteId: oakwood.id, ...INSIDE, photo: JPEG, pin: '1234' } });
-    check('session clock-out succeeds', r.status === 200);
+    r = await req('/api/punch', { method: 'POST', cookie: empCookie, body: { type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG } });
+    check('session punch inside fence with photo and NO pin field succeeds (PIN is login-only)', r.status === 200, JSON.stringify(r.data));
+    r = await req('/api/punch', { method: 'POST', cookie: empCookie, body: { type: 'out', siteId: oakwood.id, ...INSIDE, photo: JPEG, pin: '0000' } });
+    check('session clock-out with a wrong pin value in the body still succeeds (field ignored)', r.status === 200, JSON.stringify(r.data));
     r = await req('/api/manager/employees', { method: 'POST', cookie, body: { name: 'Link Worker', pin: '5555' } });
     const linkEmp = r.data.employee;
     r = await req(`/api/manager/employees/${linkEmp.id}/link`, { cookie });
@@ -1369,12 +1371,14 @@ async function main() {
     check('app.js: flow action buttons come only from the valid-actions table for the current status', flowSrc.includes('NEXT[me.status]') && flowSrc.includes('data-flow-action'));
     check('app.js: flow shows the resolved site name at the top', flowSrc.includes('f.siteName') && flowSrc.includes('id="tagFlowCard"'));
     check('app.js: flow submit sends the held photo with the chosen type to /api/punch', appJs.includes('photo: tagFlow.photo') && appJs.includes('type: tagFlow.type') && appJs.includes('siteId: tagFlow.siteId'));
-    check('app.js: flow has a PIN step only when the employee has one, then a done step', appJs.includes("tagFlow.step = 'pin'") && appJs.includes('id="flowPin"') && appJs.includes("tagFlow.step = 'done'") && appJs.includes('data-flow-done'));
+    check('app.js: flow has NO PIN step (PIN is login-only) and goes photo → action → done', !appJs.includes("tagFlow.step = 'pin'") && !appJs.includes('id="flowPin"') && !appJs.includes('data-flow-submit') && appJs.includes("tagFlow.step = 'done'") && appJs.includes('data-flow-done'));
+    check('app.js: Clock In punch card has no PIN field either', !appJs.includes('id="pin"') && !appJs.includes("$('#pin')") && !appJs.includes('pin: me.employee.hasPin'));
     check('app.js: flow cancel/back discard the held photo and restore the plain Clock In tab', appJs.includes('function cancelTagFlow') && appJs.includes('tagFlow = null') && appJs.includes('data-flow-cancel'));
     check('app.js: without a tag the normal Clock In punch card is untouched', appJs.includes('tagFlow ? tagFlowHtml(tagFlow)') && appJs.includes('id="punchCard"') && appJs.includes('data-punch'));
     // The flow's exact server contract over a PIN session — the path an
     // unlinked phone takes after logging in with a tag still pending:
-    // resolve the tag, then punch with the held photo + chosen type + PIN.
+    // resolve the tag, then punch with the held photo + chosen type
+    // (no PIN in the punch — the PIN was spent at login).
     r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Flow Worker', pin: '4321' } });
     check('flow worker created with a PIN', r.status === 200 && r.data.employee.id > 0 && r.data.employee.hasPin === true, JSON.stringify(r.data));
     r = await req('/api/employee/login', { method: 'POST', body: { name: 'Flow Worker', pin: '4321' } });
@@ -1382,9 +1386,9 @@ async function main() {
     check('flow worker PIN login succeeds (emp= session)', r.status === 200 && flowCookie.startsWith('emp='), JSON.stringify(r.data));
     r = await req('/api/resolve-tag?tag=' + encodeURIComponent(oakwood.tagId), { cookie: flowCookie });
     check('pending tag resolves to Oakwood for the PIN session', r.status === 200 && r.data.site.id === oakwood.id, JSON.stringify(r.data));
-    r = await req('/api/punch', { method: 'POST', cookie: flowCookie, body: { type: 'in', siteId: oakwood.id, ...INSIDE, pin: '4321', photo: JPEG } });
-    check('flow contract: session clock-in with held photo + PIN succeeds at the tag site', r.status === 200 && r.data.punch.type === 'in' && r.data.punch.siteName === 'Oakwood Club', JSON.stringify(r.data));
-    r = await req('/api/punch', { method: 'POST', cookie: flowCookie, body: { type: 'out', siteId: oakwood.id, ...INSIDE, pin: '4321', photo: JPEG } });
+    r = await req('/api/punch', { method: 'POST', cookie: flowCookie, body: { type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG } });
+    check('flow contract: session clock-in with held photo and NO pin succeeds at the tag site', r.status === 200 && r.data.punch.type === 'in' && r.data.punch.siteName === 'Oakwood Club', JSON.stringify(r.data));
+    r = await req('/api/punch', { method: 'POST', cookie: flowCookie, body: { type: 'out', siteId: oakwood.id, ...INSIDE, photo: JPEG } });
     check('flow contract: session clock-out succeeds, status back to off', r.status === 200 && r.data.status === 'off', JSON.stringify(r.data));
 
     console.log('\n— Frontend serves —');

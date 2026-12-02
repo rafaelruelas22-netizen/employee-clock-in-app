@@ -17,7 +17,8 @@ let pendingPhoto = null;  // base64 jpeg after capture+confirm
 let pendingType = null;
 // Guided tag flow ("quick punch"): armed by an NFC tag event — a page
 // load with a ?tag= that resolves, or an in-page NFC scan. Steps:
-// photo -> action -> pin (only if the employee has one) -> done.
+// photo -> action -> done. (The PIN is a login credential only — it is
+// never asked for inside the app.)
 // tagFlowTagSeen makes a ?tag= arm the flow only once per page load,
 // so redraws (language switch, back from Manager) never re-trigger it.
 let tagFlow = null;       // {id, siteId, siteName, step, photo, type, error, busy, doneTs}
@@ -27,8 +28,8 @@ const TYPE_LABEL = { in: 'punchIn', lunch_start: 'lunchStart', lunch_end: 'lunch
 // ---------------- i18n (employee side only; Manager stays English) ----------------
 let uiLang = localStorage.getItem('uiLang') || 'en';
 const STR = {
-  en: { manager: 'Manager', jobSite: 'Job site', geofenceNote: (n, f) => `Geofence: you must be within ${f} ft of ${n} to punch — punches outside are refused.`, scanNfc: 'Scan NFC tag', yourPin: 'Your PIN', photoNote: "Every punch needs a photo and your phone's location.", todaysPunches: "Today's punches", noneYet: 'None yet today.', schedWeek: 'Your schedule this week', noShifts: 'No shifts scheduled this week.', off: 'Off the clock', working: 'Working', on_lunch: 'On lunch', on_break: 'On break', since: 'since', punchIn: 'Clock In', lunchStart: 'Start Lunch', lunchEnd: 'End Lunch', breakStart: 'Start Break', breakEnd: 'End Break', punchOut: 'Clock Out', work: 'Work', myWorkOrders: 'My Work Orders', fileReport: 'File a Report', myReports: 'My Reports', reportTitle: 'Title', reportDetails: 'Details', reportPhotos: 'Photos', submitReport: 'Submit report', addPhotos: 'Add photos', photosSelected: (n) => `${n} photo(s) selected`, site: 'Site', due: 'Due', overdue: 'OVERDUE', totalTime: 'Total job time', jobIn: 'Job clock in', jobOut: 'Job clock out', start: 'Start work', view: 'Open', markCompleted: 'Mark completed', completionNote: 'Completion note (what was done)', completionPhoto: 'Completion photo (optional)', confirmCompletion: 'Confirm completion', cancel: 'Cancel', details: 'Details', time: 'Time', receipts: 'Receipts', sessions: 'Job clock sessions', noSessions: 'No job clock sessions yet.', amount: 'Amount ($)', vendor: 'Vendor', note: 'Note', addReceipt: 'Add receipt', receiptPhoto: 'Receipt photo', materialsSubtotal: 'Materials subtotal', delete: 'Delete', status: 'Status', priority: 'Priority', description: 'Description', completed: 'Completed', created: 'Created', draftSaved: 'Draft saved ✓', reportSubmitted: 'Report submitted ✓', woCompleted: 'Work order completed ✓', receiptAdded: 'Receipt added ✓', jobClockInOk: 'Job clock started ✓', jobClockOutOk: 'Job clock stopped ✓', started: 'Work started ✓', submitted: 'Submitted', reviewed: 'Reviewed', open: 'Open', inProgress: 'In progress', cancelled: 'Cancelled', onTheJob: 'On the job clock', running: 'running', back: 'Back', photoFor: 'Photo for', checkPhoto: 'check it, then confirm.', retake: 'Retake', confirm: 'Confirm', gettingLocation: 'Getting your location…', noWorkOrders: 'No work orders assigned to you.', noReports: 'No reports yet.', titleRequired: 'Give the report a title.', noteRequired: 'A completion note is required.', amountRequired: 'Enter the receipt amount.', receiptPhotoRequired: 'Take a photo of the receipt.', pickSite: 'Pick the job site first (or tap its NFC tag).', low: 'Low', normal: 'Normal', high: 'High', urgent: 'Urgent', showInEnglish: 'Show in English', showInSpanish: 'Mostrar en español', translationPending: 'translation pending — showing English', photos: 'Photos', caption: 'Caption', photoRequired: 'Add at least one photo.', crewNote: 'Completing this work order completes it for the whole crew.', autoClosed: 'auto-closed', managerClosed: 'manager-closed', hours: 'hours', refPhotos: 'Reference photos (from client)', jobPhotos: 'Job photos', logout: 'Log out', myPayPeriod: 'My pay period', regular: 'regular', overtime: 'overtime', doubleTime: 'double time', noHoursYet: 'No completed shifts yet this pay period.', tabClockIn: 'Clock In', tabWorkOrders: 'Work Orders', tabReports: 'Reports', tabSchedule: 'Schedule', tabHours: 'My Hours', gcTeam: 'GC team', janitorialTeam: 'Janitorial team', takePhoto: 'Take photo', pickAction: "Now tap what you're doing:", doneBtn: 'Done', photoFailed: "That photo couldn't be read — please retake it." },
-  es: { manager: 'Gerente', jobSite: 'Sitio de trabajo', geofenceNote: (n, f) => `Geocerca: debes estar a menos de ${f} pies de ${n} para fichar — los fichajes fuera de la geocerca se rechazan.`, scanNfc: 'Escanear etiqueta NFC', yourPin: 'Tu PIN', photoNote: 'Cada fichaje necesita una foto y la ubicación de tu teléfono.', todaysPunches: 'Fichajes de hoy', noneYet: 'Ninguno hoy todavía.', schedWeek: 'Tu horario esta semana', noShifts: 'Sin turnos programados esta semana.', off: 'Fuera de turno', working: 'Trabajando', on_lunch: 'En almuerzo', on_break: 'En descanso', since: 'desde', punchIn: 'Fichar entrada', lunchStart: 'Iniciar almuerzo', lunchEnd: 'Terminar almuerzo', breakStart: 'Iniciar descanso', breakEnd: 'Terminar descanso', punchOut: 'Fichar salida', work: 'Trabajo', myWorkOrders: 'Mis órdenes de trabajo', fileReport: 'Enviar un informe', myReports: 'Mis informes', reportTitle: 'Título', reportDetails: 'Detalles', reportPhotos: 'Fotos', submitReport: 'Enviar informe', addPhotos: 'Agregar fotos', photosSelected: (n) => `${n} foto(s) seleccionada(s)`, site: 'Sitio', due: 'Vence', overdue: 'VENCIDA', totalTime: 'Tiempo total del trabajo', jobIn: 'Iniciar tiempo del trabajo', jobOut: 'Detener tiempo del trabajo', start: 'Empezar trabajo', view: 'Abrir', markCompleted: 'Marcar completado', completionNote: 'Nota de finalización (qué se hizo)', completionPhoto: 'Foto de finalización (opcional)', confirmCompletion: 'Confirmar finalización', cancel: 'Cancelar', details: 'Detalles', time: 'Tiempo', receipts: 'Recibos', sessions: 'Sesiones de tiempo del trabajo', noSessions: 'Aún no hay sesiones de tiempo.', amount: 'Cantidad ($)', vendor: 'Tienda / proveedor', note: 'Nota', addReceipt: 'Agregar recibo', receiptPhoto: 'Foto del recibo', materialsSubtotal: 'Subtotal de materiales', delete: 'Eliminar', status: 'Estado', priority: 'Prioridad', description: 'Descripción', completed: 'Completado', created: 'Creado', draftSaved: 'Borrador guardado ✓', reportSubmitted: 'Informe enviado ✓', woCompleted: 'Orden de trabajo completada ✓', receiptAdded: 'Recibo agregado ✓', jobClockInOk: 'Tiempo del trabajo iniciado ✓', jobClockOutOk: 'Tiempo del trabajo detenido ✓', started: 'Trabajo iniciado ✓', submitted: 'Enviado', reviewed: 'Revisado', open: 'Abierta', inProgress: 'En curso', cancelled: 'Cancelada', onTheJob: 'En el tiempo del trabajo', running: 'en curso', back: 'Atrás', photoFor: 'Foto para', checkPhoto: 'revísala y luego confirma.', retake: 'Repetir', confirm: 'Confirmar', gettingLocation: 'Obteniendo tu ubicación…', noWorkOrders: 'No tienes órdenes de trabajo asignadas.', noReports: 'Aún no hay informes.', titleRequired: 'Ponle un título al informe.', noteRequired: 'Se requiere una nota de finalización.', amountRequired: 'Ingresa la cantidad del recibo.', receiptPhotoRequired: 'Toma una foto del recibo.', pickSite: 'Primero elige el sitio de trabajo (o toca su etiqueta NFC).', low: 'Baja', normal: 'Normal', high: 'Alta', urgent: 'Urgente', showInEnglish: 'Show in English', showInSpanish: 'Mostrar en español', translationPending: 'traducción pendiente — mostrando inglés', photos: 'Fotos', caption: 'Pie de foto', photoRequired: 'Agrega al menos una foto.', crewNote: 'Completar esta orden la completa para todo el equipo.', autoClosed: 'cierre automático', managerClosed: 'cerrado por el gerente', hours: 'horas', refPhotos: 'Fotos de referencia (del cliente)', jobPhotos: 'Fotos del trabajo', logout: 'Cerrar sesión', myPayPeriod: 'Mi período de pago', regular: 'regulares', overtime: 'extra (1.5×)', doubleTime: 'doble tiempo (2×)', noHoursYet: 'Aún no hay turnos completados en este período de pago.', tabClockIn: 'Fichar', tabWorkOrders: 'Órdenes de trabajo', tabReports: 'Informes', tabSchedule: 'Horario', tabHours: 'Mis horas', gcTeam: 'Equipo GC', janitorialTeam: 'Equipo de limpieza', takePhoto: 'Tomar foto', pickAction: 'Ahora toca lo que vas a hacer:', doneBtn: 'Listo', photoFailed: 'Esa foto no se pudo leer — tómala de nuevo.' },
+  en: { manager: 'Manager', jobSite: 'Job site', geofenceNote: (n, f) => `Geofence: you must be within ${f} ft of ${n} to punch — punches outside are refused.`, scanNfc: 'Scan NFC tag', photoNote: "Every punch needs a photo and your phone's location.", todaysPunches: "Today's punches", noneYet: 'None yet today.', schedWeek: 'Your schedule this week', noShifts: 'No shifts scheduled this week.', off: 'Off the clock', working: 'Working', on_lunch: 'On lunch', on_break: 'On break', since: 'since', punchIn: 'Clock In', lunchStart: 'Start Lunch', lunchEnd: 'End Lunch', breakStart: 'Start Break', breakEnd: 'End Break', punchOut: 'Clock Out', work: 'Work', myWorkOrders: 'My Work Orders', fileReport: 'File a Report', myReports: 'My Reports', reportTitle: 'Title', reportDetails: 'Details', reportPhotos: 'Photos', submitReport: 'Submit report', addPhotos: 'Add photos', photosSelected: (n) => `${n} photo(s) selected`, site: 'Site', due: 'Due', overdue: 'OVERDUE', totalTime: 'Total job time', jobIn: 'Job clock in', jobOut: 'Job clock out', start: 'Start work', view: 'Open', markCompleted: 'Mark completed', completionNote: 'Completion note (what was done)', completionPhoto: 'Completion photo (optional)', confirmCompletion: 'Confirm completion', cancel: 'Cancel', details: 'Details', time: 'Time', receipts: 'Receipts', sessions: 'Job clock sessions', noSessions: 'No job clock sessions yet.', amount: 'Amount ($)', vendor: 'Vendor', note: 'Note', addReceipt: 'Add receipt', receiptPhoto: 'Receipt photo', materialsSubtotal: 'Materials subtotal', delete: 'Delete', status: 'Status', priority: 'Priority', description: 'Description', completed: 'Completed', created: 'Created', draftSaved: 'Draft saved ✓', reportSubmitted: 'Report submitted ✓', woCompleted: 'Work order completed ✓', receiptAdded: 'Receipt added ✓', jobClockInOk: 'Job clock started ✓', jobClockOutOk: 'Job clock stopped ✓', started: 'Work started ✓', submitted: 'Submitted', reviewed: 'Reviewed', open: 'Open', inProgress: 'In progress', cancelled: 'Cancelled', onTheJob: 'On the job clock', running: 'running', back: 'Back', photoFor: 'Photo for', checkPhoto: 'check it, then confirm.', retake: 'Retake', confirm: 'Confirm', gettingLocation: 'Getting your location…', noWorkOrders: 'No work orders assigned to you.', noReports: 'No reports yet.', titleRequired: 'Give the report a title.', noteRequired: 'A completion note is required.', amountRequired: 'Enter the receipt amount.', receiptPhotoRequired: 'Take a photo of the receipt.', pickSite: 'Pick the job site first (or tap its NFC tag).', low: 'Low', normal: 'Normal', high: 'High', urgent: 'Urgent', showInEnglish: 'Show in English', showInSpanish: 'Mostrar en español', translationPending: 'translation pending — showing English', photos: 'Photos', caption: 'Caption', photoRequired: 'Add at least one photo.', crewNote: 'Completing this work order completes it for the whole crew.', autoClosed: 'auto-closed', managerClosed: 'manager-closed', hours: 'hours', refPhotos: 'Reference photos (from client)', jobPhotos: 'Job photos', logout: 'Log out', myPayPeriod: 'My pay period', regular: 'regular', overtime: 'overtime', doubleTime: 'double time', noHoursYet: 'No completed shifts yet this pay period.', tabClockIn: 'Clock In', tabWorkOrders: 'Work Orders', tabReports: 'Reports', tabSchedule: 'Schedule', tabHours: 'My Hours', gcTeam: 'GC team', janitorialTeam: 'Janitorial team', takePhoto: 'Take photo', pickAction: "Now tap what you're doing:", doneBtn: 'Done', photoFailed: "That photo couldn't be read — please retake it." },
+  es: { manager: 'Gerente', jobSite: 'Sitio de trabajo', geofenceNote: (n, f) => `Geocerca: debes estar a menos de ${f} pies de ${n} para fichar — los fichajes fuera de la geocerca se rechazan.`, scanNfc: 'Escanear etiqueta NFC', photoNote: 'Cada fichaje necesita una foto y la ubicación de tu teléfono.', todaysPunches: 'Fichajes de hoy', noneYet: 'Ninguno hoy todavía.', schedWeek: 'Tu horario esta semana', noShifts: 'Sin turnos programados esta semana.', off: 'Fuera de turno', working: 'Trabajando', on_lunch: 'En almuerzo', on_break: 'En descanso', since: 'desde', punchIn: 'Fichar entrada', lunchStart: 'Iniciar almuerzo', lunchEnd: 'Terminar almuerzo', breakStart: 'Iniciar descanso', breakEnd: 'Terminar descanso', punchOut: 'Fichar salida', work: 'Trabajo', myWorkOrders: 'Mis órdenes de trabajo', fileReport: 'Enviar un informe', myReports: 'Mis informes', reportTitle: 'Título', reportDetails: 'Detalles', reportPhotos: 'Fotos', submitReport: 'Enviar informe', addPhotos: 'Agregar fotos', photosSelected: (n) => `${n} foto(s) seleccionada(s)`, site: 'Sitio', due: 'Vence', overdue: 'VENCIDA', totalTime: 'Tiempo total del trabajo', jobIn: 'Iniciar tiempo del trabajo', jobOut: 'Detener tiempo del trabajo', start: 'Empezar trabajo', view: 'Abrir', markCompleted: 'Marcar completado', completionNote: 'Nota de finalización (qué se hizo)', completionPhoto: 'Foto de finalización (opcional)', confirmCompletion: 'Confirmar finalización', cancel: 'Cancelar', details: 'Detalles', time: 'Tiempo', receipts: 'Recibos', sessions: 'Sesiones de tiempo del trabajo', noSessions: 'Aún no hay sesiones de tiempo.', amount: 'Cantidad ($)', vendor: 'Tienda / proveedor', note: 'Nota', addReceipt: 'Agregar recibo', receiptPhoto: 'Foto del recibo', materialsSubtotal: 'Subtotal de materiales', delete: 'Eliminar', status: 'Estado', priority: 'Prioridad', description: 'Descripción', completed: 'Completado', created: 'Creado', draftSaved: 'Borrador guardado ✓', reportSubmitted: 'Informe enviado ✓', woCompleted: 'Orden de trabajo completada ✓', receiptAdded: 'Recibo agregado ✓', jobClockInOk: 'Tiempo del trabajo iniciado ✓', jobClockOutOk: 'Tiempo del trabajo detenido ✓', started: 'Trabajo iniciado ✓', submitted: 'Enviado', reviewed: 'Revisado', open: 'Abierta', inProgress: 'En curso', cancelled: 'Cancelada', onTheJob: 'En el tiempo del trabajo', running: 'en curso', back: 'Atrás', photoFor: 'Foto para', checkPhoto: 'revísala y luego confirma.', retake: 'Repetir', confirm: 'Confirmar', gettingLocation: 'Obteniendo tu ubicación…', noWorkOrders: 'No tienes órdenes de trabajo asignadas.', noReports: 'Aún no hay informes.', titleRequired: 'Ponle un título al informe.', noteRequired: 'Se requiere una nota de finalización.', amountRequired: 'Ingresa la cantidad del recibo.', receiptPhotoRequired: 'Toma una foto del recibo.', pickSite: 'Primero elige el sitio de trabajo (o toca su etiqueta NFC).', low: 'Baja', normal: 'Normal', high: 'Alta', urgent: 'Urgente', showInEnglish: 'Show in English', showInSpanish: 'Mostrar en español', translationPending: 'traducción pendiente — mostrando inglés', photos: 'Fotos', caption: 'Pie de foto', photoRequired: 'Agrega al menos una foto.', crewNote: 'Completar esta orden la completa para todo el equipo.', autoClosed: 'cierre automático', managerClosed: 'cerrado por el gerente', hours: 'horas', refPhotos: 'Fotos de referencia (del cliente)', jobPhotos: 'Fotos del trabajo', logout: 'Cerrar sesión', myPayPeriod: 'Mi período de pago', regular: 'regulares', overtime: 'extra (1.5×)', doubleTime: 'doble tiempo (2×)', noHoursYet: 'Aún no hay turnos completados en este período de pago.', tabClockIn: 'Fichar', tabWorkOrders: 'Órdenes de trabajo', tabReports: 'Informes', tabSchedule: 'Horario', tabHours: 'Mis horas', gcTeam: 'Equipo GC', janitorialTeam: 'Equipo de limpieza', takePhoto: 'Tomar foto', pickAction: 'Ahora toca lo que vas a hacer:', doneBtn: 'Listo', photoFailed: 'Esa foto no se pudo leer — tómala de nuevo.' },
 };
 function t(k, ...a) {
   const v = (STR[uiLang] && STR[uiLang][k]) ?? STR.en[k] ?? k;
@@ -231,7 +232,6 @@ function drawEmployee() {
       <p class="muted" id="nfcMsg"></p>
     </div>
     <div class="card" id="punchCard">
-      ${me.employee.hasPin ? `<label>${t('yourPin')}</label><input id="pin" inputmode="numeric" type="password" autocomplete="off">` : ''}
       ${(NEXT[me.status] || []).map(([ty, key]) => `<button class="big" data-punch="${ty}">${t(key)}</button>`).join('')}
       <p class="muted">${t('photoNote')}</p>
       <div id="photoBox"></div>
@@ -338,7 +338,6 @@ function submitPunch() {
       const r = await api('/api/punch', { method: 'POST', body: {
         type: pendingType, siteId: selSiteId,
         lat: pos.coords.latitude, lng: pos.coords.longitude,
-        pin: me.employee.hasPin ? $('#pin').value : undefined,
         photo: pendingPhoto,
       } });
       pendingPhoto = null;
@@ -352,8 +351,8 @@ function submitPunch() {
 // ---------------- guided tag flow (quick punch) ----------------
 // Armed by a tag event (see renderEmployee + scanNfc). While tagFlow is
 // set, the Clock In tab renders ONLY the flow card (+ today's punches):
-// Step 1 photo, Step 2 pick the action, Step 3 PIN if the employee has
-// one, then submit — the same /api/punch contract as the manual flow
+// Step 1 photo, Step 2 pick the action, then submit — the same
+// /api/punch contract as the manual flow
 // (photo required, GPS read at submit, geofence enforced server-side).
 // The camera cannot be auto-launched by a web page, so Step 1's one big
 // Take photo button is the trigger; capturing advances automatically.
@@ -381,20 +380,13 @@ function tagFlowHtml(f) {
       <button class="secondary" data-flow-cancel="1">${t('cancel')}</button></div>`;
   }
   const thumb = f.photo ? `<img src="${f.photo}" style="width:100%;border-radius:10px;margin-top:10px">` : '';
-  if (f.step === 'action') {
-    const btns = (NEXT[me.status] || []).map(([ty, key]) => `<button class="big" data-flow-action="${ty}" ${f.busy ? 'disabled' : ''}>${t(key)}</button>`).join('');
-    return head + thumb + `
-      <p><strong>${t('pickAction')}</strong></p>${btns}
-      ${f.busy ? `<p class="muted">${t('gettingLocation')}</p>` : ''}
-      <div class="row"><button class="secondary" data-flow-retake="1">${t('retake')}</button><button class="secondary" data-flow-cancel="1">${t('cancel')}</button></div></div>`;
-  }
-  // step 'pin'
+  // step 'action' — picking an action submits right away (no PIN step:
+  // the PIN is only for logging in, never for punching).
+  const btns = (NEXT[me.status] || []).map(([ty, key]) => `<button class="big" data-flow-action="${ty}" ${f.busy ? 'disabled' : ''}>${t(key)}</button>`).join('');
   return head + thumb + `
-    <p><strong>${t(TYPE_LABEL[f.type])}</strong></p>
-    <label>${t('yourPin')}</label><input id="flowPin" inputmode="numeric" type="password" autocomplete="off">
-    <button class="big" data-flow-submit="1" ${f.busy ? 'disabled' : ''}>${t('confirm')} ${t(TYPE_LABEL[f.type])}</button>
+    <p><strong>${t('pickAction')}</strong></p>${btns}
     ${f.busy ? `<p class="muted">${t('gettingLocation')}</p>` : ''}
-    <div class="row"><button class="secondary" data-flow-back="1">${t('back')}</button><button class="secondary" data-flow-cancel="1">${t('cancel')}</button></div></div>`;
+    <div class="row"><button class="secondary" data-flow-retake="1">${t('retake')}</button><button class="secondary" data-flow-cancel="1">${t('cancel')}</button></div></div>`;
 }
 function bindTagFlow() {
   if (!tagFlow) return;
@@ -403,11 +395,7 @@ function bindTagFlow() {
   app.querySelectorAll('[data-flow-cancel]').forEach((b) => { b.onclick = cancelTagFlow; });
   const retake = app.querySelector('[data-flow-retake]');
   if (retake) retake.onclick = () => { tagFlow.step = 'photo'; tagFlow.photo = null; tagFlow.type = null; tagFlow.error = ''; drawEmployee(); };
-  const back = app.querySelector('[data-flow-back]');
-  if (back) back.onclick = () => { tagFlow.step = 'action'; tagFlow.error = ''; drawEmployee(); };
   app.querySelectorAll('[data-flow-action]').forEach((b) => { b.onclick = () => flowPickAction(b.dataset.flowAction); });
-  const submit = app.querySelector('[data-flow-submit]');
-  if (submit) submit.onclick = submitTagFlow;
   const done = app.querySelector('[data-flow-done]');
   if (done) done.onclick = finishTagFlow;
 }
@@ -438,13 +426,7 @@ function flowPickAction(type) {
   if (!tagFlow || !tagFlow.photo || tagFlow.busy) return;
   tagFlow.type = type;
   tagFlow.error = '';
-  if (me.employee.hasPin) {
-    tagFlow.step = 'pin';
-    drawEmployee();
-    const p = $('#flowPin'); if (p) p.focus();
-  } else {
-    submitTagFlow();
-  }
+  submitTagFlow();
 }
 function submitTagFlow() {
   if (!tagFlow || !tagFlow.photo || !tagFlow.type || tagFlow.busy) return;
@@ -456,7 +438,6 @@ function submitTagFlow() {
       const r = await api('/api/punch', { method: 'POST', body: {
         type: tagFlow.type, siteId: tagFlow.siteId,
         lat: pos.coords.latitude, lng: pos.coords.longitude,
-        pin: me.employee.hasPin ? (($('#flowPin') || {}).value || '') : undefined,
         photo: tagFlow.photo,
       } });
       const fid = tagFlow.id;
@@ -474,11 +455,9 @@ function submitTagFlow() {
       if (!tagFlow) return;
       tagFlow.busy = false;
       tagFlow.error = e.message;
-      // A wrong PIN keeps them on the PIN step to retype it; any other
-      // refusal (e.g. outside the fence — the attempt was logged with
-      // the photo server-side) goes back to picking the action, with
-      // the photo still held so they can retry or cancel.
-      if (tagFlow.step === 'pin' && !/PIN/i.test(e.message)) tagFlow.step = 'action';
+      // A refusal (e.g. outside the fence — the attempt was logged with
+      // the photo server-side) stays on the action step, with the photo
+      // still held so they can retry or cancel.
       drawEmployee();
     }
   }, (e) => {

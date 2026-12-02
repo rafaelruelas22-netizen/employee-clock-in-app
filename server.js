@@ -989,7 +989,9 @@ async function handle(req, res) {
       if (!TRANSITIONS[st.status].includes(b.type)) {
         return err(res, 409, `Can't do that punch right now — you're currently ${st.status.replace('_', ' ')}.`);
       }
-      if (emp.pinHash && !checkSecret(b.pin, emp.pinHash)) return err(res, 401, 'Wrong PIN.');
+      // The PIN is a LOGIN credential only — it never gates a punch (or
+      // any other in-app action). A valid device token or PIN session,
+      // a photo, and an in-fence GPS fix are what a punch requires.
       if (!b.photo) return err(res, 400, 'A photo is required for every punch.');
       if (typeof b.lat !== 'number' || typeof b.lng !== 'number') return err(res, 400, 'Location is required — allow GPS and try again.');
       const dist = haversineFt(b.lat, b.lng, site.lat, site.lng);
