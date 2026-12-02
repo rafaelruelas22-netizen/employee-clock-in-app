@@ -9,8 +9,22 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**743 checks passed, 0 failed.**
+**757 checks passed, 0 failed.**
 
+- **Schedule day detail — not-scheduled (call-off cover) list:** the
+  manager shifts payload (`GET /api/manager/shifts`) now carries a
+  `notScheduled` map: for every day in the requested range, the
+  active employees with **no shift at any site that day**, as
+  `{id, name, team}` sorted by name. Checks: a GC and a Janitorial
+  cover candidate appear with their team data; an employee with a
+  shift that day is excluded; an inactive employee never appears;
+  entries carry no PIN/record internals; a day where every active
+  employee is scheduled returns an empty list. The employee payload
+  (`/api/me/schedule`) has **no** `notScheduled` key — employees
+  never see who else is off. Served-`app.js` checks: tappable days
+  (`data-day` + `drawDayDetail`), the "Not scheduled this day"
+  section with the "Available to call for cover" caption, and the
+  "Everyone is scheduled this day." / "No active crew." edge lines.
 - **Manager Team tab (crew management moved out of Setup):** the
   served `app.js` tab bar carries a **Team** tab between Customers
   and Pay Period, dispatched to `drawTeam`; the `drawTeam` source

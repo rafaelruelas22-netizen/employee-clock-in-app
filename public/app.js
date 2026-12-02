@@ -1750,10 +1750,11 @@ async function drawSchedule() {
   const days = [...Array(7)].map((_, i) => { const d = new Date(mon); d.setDate(d.getDate() + i); return d; });
   body.innerHTML = `<div class="card"><h3>Schedule — week of ${dateKey(mon)}</h3>
     <div class="row"><button class="secondary" id="wkPrev">← Prev week</button><button class="secondary" id="wkThis">This week</button><button class="secondary" id="wkNext">Next week →</button></div>
-    <div class="week">${days.map((d) => `<div class="day"><div class="d">${d.toLocaleDateString([], { weekday: 'short' })} ${d.getDate()}</div>
+    <div class="week">${days.map((d) => `<div class="day" data-day="${dateKey(d)}"><div class="d">${d.toLocaleDateString([], { weekday: 'short' })} ${d.getDate()}</div>
       ${sch.shifts.filter((s) => s.date === dateKey(d)).map((s) => `<div class="shift" data-shift="${s.id}"><strong>${esc(s.employeeName)}</strong><br>${s.start}–${s.end}<br>${esc(s.siteName)}${s.note ? '<br>' + esc(s.note) : ''}</div>`).join('') || '<span class="muted">—</span>'}
     </div>`).join('')}</div>
-    <p class="muted">Tap a shift to edit or remove it.</p></div>
+    <p class="muted">Tap a day to see who's on at each location — and who isn't scheduled, for call-offs. Tap a shift to edit or remove it.</p></div>
+    <div id="dayDetail"></div>
     <div class="card"><h3>Add a shift</h3>
       <label>Employee</label><select id="shEmp">${emps.employees.filter((e) => e.active).map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>
       <label>Site</label><select id="shSite">${sts.sites.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select>
@@ -1769,7 +1770,39 @@ async function drawSchedule() {
     try { await api('/api/manager/shifts', { method: 'POST', body: { employeeId: Number($('#shEmp').value), siteId: Number($('#shSite').value), date: $('#shDate').value, start: $('#shStart').value, end: $('#shEnd').value, note: $('#shNote').value } }); drawSchedule(); }
     catch (e) { $('#shErr').textContent = e.message; }
   };
-  body.querySelectorAll('[data-shift]').forEach((el) => { el.onclick = () => {
+  // Day detail: who's scheduled at each location that day, then —
+  // clearly separated — who is NOT scheduled (the call-off cover
+  // list). The not-scheduled names come from the manager-only
+  // notScheduled map in the shifts payload; fall back to computing
+  // from the loaded roster + shifts if a payload ever lacks it.
+  const drawDayDetail = (dk) => {
+    const box = $('#dayDetail');
+    const dayShifts = sch.shifts.filter((s) => s.date === dk);
+    const bySite = new Map();
+    for (const s of dayShifts) {
+      if (!bySite.has(s.siteId)) bySite.set(s.siteId, { name: s.siteName, rows: [] });
+      bySite.get(s.siteId).rows.push(s);
+    }
+    const sitesHtml = [...bySite.values()].sort((a, b) => a.name.localeCompare(b.name)).map((g) => `<h4>${esc(g.name)}</h4>${g.rows.sort((a, b) => a.start.localeCompare(b.start)).map((s) => `<div class="row"><div><strong>${esc(s.employeeName)}</strong> · ${s.start}–${s.end}${s.note ? ' · ' + esc(s.note) : ''}</div></div>`).join('')}`).join('');
+    let off = (sch.notScheduled || {})[dk];
+    if (!off) {
+      const busy = new Set(dayShifts.map((s) => s.employeeId));
+      off = emps.employees.filter((e) => e.active && !busy.has(e.id)).map((e) => ({ id: e.id, name: e.name, team: e.team })).sort((a, b) => a.name.localeCompare(b.name));
+    }
+    const activeCount = emps.employees.filter((e) => e.active).length;
+    const offHtml = !activeCount ? '<p class="muted">No active crew.</p>'
+      : !off.length ? '<p class="muted">Everyone is scheduled this day.</p>'
+      : off.map((e) => `<div class="row"><div><strong>${esc(e.name)}</strong> <span class="pill">${e.team === 'janitorial' ? 'Janitorial team' : 'GC team'}</span></div></div>`).join('');
+    box.innerHTML = `<div class="card"><h3>${new Date(dk + 'T12:00:00').toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}</h3>
+      ${dayShifts.length ? sitesHtml : '<p class="muted">No shifts scheduled this day.</p>'}
+      <div style="border-top:1px solid var(--line);margin-top:12px;padding-top:10px"><h3>Not scheduled this day</h3>
+      <p class="muted">Available to call for cover</p>
+      ${offHtml}</div></div>`;
+    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
+  body.querySelectorAll('[data-day]').forEach((el) => { el.onclick = () => drawDayDetail(el.dataset.day); });
+  body.querySelectorAll('[data-shift]').forEach((el) => { el.onclick = (ev) => {
+    ev.stopPropagation();
     const s = sch.shifts.find((x) => x.id === Number(el.dataset.shift));
     $('#shiftEdit').innerHTML = `<div class="card"><h3>Edit shift — ${esc(s.employeeName)}, ${s.date}</h3>
       <label>Employee</label><select id="seEmp">${emps.employees.map((e) => `<option value="${e.id}" ${e.id === s.employeeId ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>

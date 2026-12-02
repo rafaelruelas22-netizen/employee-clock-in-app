@@ -2270,9 +2270,28 @@ async function handle(req, res) {
     }
     // schedule
     if (p === '/api/manager/shifts' && method === 'GET') {
-      const rows = db.shifts.filter((s) => s.date >= url.searchParams.get('from') && s.date <= url.searchParams.get('to'))
+      const from = url.searchParams.get('from'), to = url.searchParams.get('to');
+      const rows = db.shifts.filter((s) => s.date >= from && s.date <= to)
         .sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)).map(pubShift);
-      return ok(res, { shifts: rows });
+      // Call-off coverage, per day in range: the active crew with NO
+      // shift that day, so the manager sees at a tap who can be called
+      // in to cover. Manager-only payload — /api/me/schedule never
+      // carries this; employees never see who else is off.
+      const notScheduled = {};
+      if (/^\d{4}-\d{2}-\d{2}$/.test(from || '') && /^\d{4}-\d{2}-\d{2}$/.test(to || '') && from <= to) {
+        const active = db.employees.filter((e) => e.active);
+        const d = new Date(from + 'T00:00:00Z');
+        for (let i = 0; i < 62; i++) {
+          const dk = d.toISOString().slice(0, 10);
+          if (dk > to) break;
+          const busy = new Set(db.shifts.filter((s) => s.date === dk).map((s) => s.employeeId));
+          notScheduled[dk] = active.filter((e) => !busy.has(e.id))
+            .map((e) => ({ id: e.id, name: e.name, team: teamOf(e) }))
+            .sort((a, b) => a.name.localeCompare(b.name));
+          d.setUTCDate(d.getUTCDate() + 1);
+        }
+      }
+      return ok(res, { shifts: rows, notScheduled });
     }
     if (p === '/api/manager/shifts' && method === 'POST') {
       if (!(b.end > b.start)) return err(res, 400, 'Shift end time must be after its start time.');

@@ -27,6 +27,6 @@ table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:7px 6px;b
 #toast{position:fixed;left:50%;transform:translateX(-50%);bottom:22px;background:#17222e;color:#fff;padding:12px 18px;border-radius:10px;max-width:92vw;z-index:50;font-size:15px}
 #lightbox{position:fixed;inset:0;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;z-index:60}
 #lightbox img{max-width:94vw;max-height:90vh;border-radius:10px}
-.week{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}.day{background:#fff;border:1px solid var(--line);border-radius:10px;padding:7px;min-height:74px;font-size:12px}
+.week{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}.day{background:#fff;border:1px solid var(--line);border-radius:10px;padding:7px;min-height:74px;font-size:12px;cursor:pointer}
 .day .d{font-weight:700;margin-bottom:4px}.shift{background:#eaf2fa;border-radius:7px;padding:4px 6px;margin:3px 0;cursor:pointer}
 @media(max-width:640px){.week{grid-template-columns:1fr}.day{min-height:0}}

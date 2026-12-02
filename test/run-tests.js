@@ -249,6 +249,50 @@ async function main() {
     r = await req(`/api/manager/shifts/${shift.id}`, { method: 'DELETE', cookie });
     check('shift delete works', r.status === 200);
 
+    console.log('\n— Schedule day detail: not-scheduled (call-off cover) list —');
+    // Active roster at this point: Test Worker + Pin Worker (both GC).
+    // Add a GC and a Janitorial cover candidate, one person who WILL
+    // be scheduled that day, and one inactive person who must never
+    // appear in the list.
+    r = await req('/api/manager/employees', { method: 'POST', cookie, body: { name: 'Zoe Cover', team: 'gc' } });
+    const zoe = r.data.employee;
+    r = await req('/api/manager/employees', { method: 'POST', cookie, body: { name: 'Aaron Cover', team: 'janitorial' } });
+    const aaron = r.data.employee;
+    r = await req('/api/manager/employees', { method: 'POST', cookie, body: { name: 'Mia Scheduled' } });
+    const mia = r.data.employee;
+    r = await req('/api/manager/employees', { method: 'POST', cookie, body: { name: 'Ina Inactive' } });
+    const ina = r.data.employee;
+    r = await req(`/api/manager/employees/${ina.id}/active`, { method: 'POST', cookie, body: { active: false } });
+    check('cover-test employee deactivated', r.status === 200 && r.data.employee.active === false);
+    const coverDay = '2027-01-04', coverNext = '2027-01-05';
+    // Mia works that day — the cover list is computed across ALL
+    // sites (the busy set is built from every shift that date, no
+    // site filter), so any shift anywhere excludes her.
+    r = await req('/api/manager/shifts', { method: 'POST', cookie, body: { employeeId: mia.id, siteId: oakwood.id, date: coverDay, start: '09:00', end: '12:00' } });
+    check('cover-test shift created for Mia that day', r.status === 200);
+    r = await req(`/api/manager/shifts?from=${coverDay}&to=${coverNext}`, { cookie });
+    const nsMap = r.data.notScheduled || {};
+    const offDay = nsMap[coverDay] || [];
+    check('manager shifts payload carries a notScheduled list for every day in range', Array.isArray(nsMap[coverDay]) && Array.isArray(nsMap[coverNext]), JSON.stringify(Object.keys(nsMap)));
+    check('not-scheduled list has Zoe (GC) with team data for her badge', offDay.some((e) => e.id === zoe.id && e.team === 'gc'), JSON.stringify(offDay));
+    check('not-scheduled list has Aaron (Janitorial) with team data for his badge', offDay.some((e) => e.id === aaron.id && e.team === 'janitorial'));
+    check('not-scheduled list has the rest of the unscheduled active crew (Test Worker)', offDay.some((e) => e.id === emp.id));
+    check('employee scheduled at ANY site that day is excluded (Mia)', !offDay.some((e) => e.id === mia.id));
+    check('inactive employee never appears in the list (Ina)', !offDay.some((e) => e.id === ina.id));
+    check('not-scheduled entries carry only id/name/team (no PIN or record internals)', offDay.every((e) => e.id > 0 && typeof e.name === 'string' && ['gc', 'janitorial'].includes(e.team) && !('hasPin' in e) && !('pinHash' in e) && !('active' in e)));
+    check('not-scheduled list is sorted by name', JSON.stringify(offDay.map((e) => e.name)) === JSON.stringify(offDay.map((e) => e.name).slice().sort((a, b) => a.localeCompare(b))), JSON.stringify(offDay.map((e) => e.name)));
+    // Everyone-scheduled day: put every active employee on coverNext.
+    const activeIds = (await req('/api/manager/employees', { cookie })).data.employees.filter((e) => e.active).map((e) => e.id);
+    for (const id of activeIds) await req('/api/manager/shifts', { method: 'POST', cookie, body: { employeeId: id, siteId: oakwood.id, date: coverNext, start: '08:00', end: '09:00' } });
+    r = await req(`/api/manager/shifts?from=${coverNext}&to=${coverNext}`, { cookie });
+    check('all-scheduled day returns an empty not-scheduled list', r.status === 200 && Array.isArray((r.data.notScheduled || {})[coverNext]) && r.data.notScheduled[coverNext].length === 0, JSON.stringify(r.data.notScheduled));
+    // The employee side must NOT gain the list.
+    r = await req(`/api/me/schedule?from=${coverDay}&to=${coverNext}`, { device });
+    check('employee schedule payload has NO notScheduled list', r.status === 200 && !('notScheduled' in r.data), JSON.stringify(r.data).slice(0, 200));
+    const schedJs = await (await fetch(BASE + '/app.js')).text();
+    check('app.js: Schedule day detail has the Not scheduled section + cover caption + tappable days', schedJs.includes('Not scheduled this day') && schedJs.includes('Available to call for cover') && schedJs.includes('data-day') && schedJs.includes('drawDayDetail'));
+    check('app.js: day detail edge lines (everyone scheduled / no active crew)', schedJs.includes('Everyone is scheduled this day.') && schedJs.includes('No active crew.'));
+
     console.log('\n— Pay-period math (known shift, Nov 10 2026) —');
     r = await req('/api/manager/employees', { method: 'POST', cookie, body: { name: 'Payroll Worker' } });
     const payEmp = r.data.employee;

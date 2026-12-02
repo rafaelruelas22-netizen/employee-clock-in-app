@@ -149,7 +149,12 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   full punch-correction toolkit (next bullet). Employee editing
   (add/edit, PINs, team assignment, activate/deactivate, personal
   links) lives in the **Team** tab; site editing lives in **Setup**; the **Schedule** tab is a Mon–Sun week with
-  add/edit/remove shifts (employees see "Your schedule this week"), and
+  add/edit/remove shifts — tapping a day opens its detail: who's on at
+  each location, plus a clearly separated **Not scheduled this day**
+  list (every active employee with no shift anywhere that day, sorted
+  by name with GC / Janitorial badges) so the manager can see at a
+  glance who can be called in to cover a call-off (employees see
+  "Your schedule this week" and never see the not-scheduled list), and
   **Pay Period** is the pay sheet described below. Work orders and field
   reports have their **own tabs** (next section) — the **Reports** tab
   label shows the unreviewed count, e.g. "Reports (2)", when there is
