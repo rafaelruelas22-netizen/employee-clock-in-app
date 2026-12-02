@@ -2,7 +2,7 @@
 // HTTP-level verification for the standalone clock-in app.
 // Spawns the real server on a test port with a throwaway DATA_DIR,
 // then drives it exactly the way phones and the manager browser would.
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
@@ -743,6 +743,139 @@ async function main() {
     check('5 wrong PIN tries all rejected (401)', lockStatuses.every((s) => s === 401), lockStatuses.join(','));
     r = await req('/api/employee/login', { method: 'POST', body: { employeeId: lockEmp.id, pin: '7777' } });
     check('after 5 failures even the CORRECT PIN is locked out (429)', r.status === 429, 'got ' + r.status);
+
+    console.log('\n— Customers: CRUD, assignment, rollups —');
+    r = await req('/api/manager/customers');
+    check('customers endpoint requires manager login', r.status === 401);
+    r = await req('/api/manager/customers', { cookie });
+    check('customers list starts empty; Oakwood counted as unassigned', r.status === 200 && r.data.customers.length === 0 && r.data.unassignedSiteCount === 1, JSON.stringify(r.data));
+    r = await req('/api/manager/sites', { cookie });
+    const oakRow = r.data.sites.find((s) => s.id === oakwood.id);
+    check('existing site loads with customerId null (unassigned, no customer invented)', !!oakRow && oakRow.customerId === null && oakRow.customerName === null, JSON.stringify(oakRow));
+    r = await req('/api/manager/customers', { method: 'POST', cookie, body: { contactName: 'No Name' } });
+    check('customer without a name rejected', r.status === 400);
+    r = await req('/api/manager/customers', { method: 'POST', cookie, body: { name: 'Eclipse Property Management', contactName: 'Angelica Canal', phone: '510-555-0100', email: 'ap@eclipse.example', notes: 'Net 30' } });
+    const cust = r.data.customer;
+    check('customer created with contact fields + zero rollups', r.status === 200 && cust.name === 'Eclipse Property Management' && cust.contactName === 'Angelica Canal' && cust.phone === '510-555-0100' && cust.siteCount === 0 && cust.openWorkOrders === 0 && cust.unreviewedReports === 0, JSON.stringify(cust));
+    r = await req('/api/manager/customers', { method: 'POST', cookie, body: { name: 'Temp Customer' } });
+    const custTmp = r.data.customer;
+    r = await req(`/api/manager/customers/${custTmp.id}`, { method: 'DELETE', cookie });
+    check('customer with NO sites can be deleted', r.status === 200);
+    r = await req('/api/manager/customers', { cookie });
+    check('deleted customer is gone from the list', !r.data.customers.some((c) => c.id === custTmp.id));
+    r = await req('/api/manager/sites', { method: 'POST', cookie, body: { name: '900 Market St', address: '900 Market St, Oakland', lat: 37.8, lng: -122.27, radiusFt: 500, customerId: cust.id } });
+    const siteA = r.data.site;
+    check('site created already assigned to a customer', r.status === 200 && siteA.customerId === cust.id && siteA.customerName === 'Eclipse Property Management', JSON.stringify(siteA));
+    r = await req('/api/manager/sites', { method: 'POST', cookie, body: { name: '612 Jack London', address: '612 Jack London Sq, Oakland', lat: 37.79, lng: -122.28, radiusFt: 500, customerId: cust.id } });
+    const siteB = r.data.site;
+    check('second site assigned to the same customer', r.status === 200 && siteB.customerId === cust.id);
+    r = await req('/api/manager/sites', { method: 'POST', cookie, body: { name: 'Ghost Site', customerId: 99999 } });
+    check('site with an unknown customer rejected', r.status === 400);
+    r = await req(`/api/manager/sites/${oakwood.id}`, { method: 'PUT', cookie, body: { customerId: cust.id } });
+    check('existing (seeded) site assigned to a customer', r.status === 200 && r.data.site.customerId === cust.id && r.data.site.customerName === 'Eclipse Property Management');
+    r = await req(`/api/manager/sites/${oakwood.id}`, { method: 'PUT', cookie, body: { customerId: null } });
+    check('site unassigned again (customerId null)', r.status === 200 && r.data.site.customerId === null && r.data.site.customerName === null);
+    r = await req('/api/manager/history?entityType=customer', { cookie });
+    check('history logs the customer creation', r.data.history.some((h) => h.entityType === 'customer' && h.action === 'created' && h.entityTitle === 'Eclipse Property Management'), JSON.stringify(r.data.history.map((h) => h.action)));
+    r = await req('/api/manager/history?entityType=site', { cookie });
+    const custChange = r.data.history.find((h) => h.entityId === oakwood.id && h.changes && h.changes.customer && h.changes.customer.to === 'Eclipse Property Management');
+    check('history logs site customer change with from→to customer NAMES', !!custChange && custChange.changes.customer.from === null && custChange.changes.customer.to === 'Eclipse Property Management', JSON.stringify(custChange));
+    // Rollup scenario: reports + work orders (with time and receipts) on both sites.
+    r = await req('/api/reports', { method: 'POST', device: techDevice, body: { siteId: siteA.id, title: 'Lobby leak', body: 'Water near the entry.', photos: [] } });
+    check('report filed on customer site A', r.status === 200 && r.data.report.customerName === 'Eclipse Property Management', JSON.stringify(r.data.report));
+    r = await req('/api/reports', { method: 'POST', device: techDevice, body: { siteId: siteB.id, title: 'Fence damage', body: 'Panel bent.', photos: [] } });
+    check('report filed on customer site B', r.status === 200);
+    r = await req('/api/manager/work-orders', { method: 'POST', cookie, body: { siteId: siteA.id, title: 'Fix lobby leak', assignedEmployeeId: tech.id } });
+    const cwoA = r.data.workOrder;
+    check('work order on site A carries the customer name', r.status === 200 && cwoA.customerName === 'Eclipse Property Management');
+    r = await req(`/api/me/work-orders/${cwoA.id}/job-in`, { method: 'POST', device: techDevice, body: {} });
+    const csA = r.data.session;
+    r = await req(`/api/manager/work-orders/${cwoA.id}/sessions/${csA.id}/close`, { method: 'POST', cookie, body: { endAt: csA.startAt + 60 * 60000 } });
+    check('site A session closed at exactly 1 hour', r.status === 200);
+    r = await req(`/api/me/work-orders/${cwoA.id}/receipts`, { method: 'POST', device: techDevice, body: { amount: 20, vendor: 'Depot', photo: JPEG } });
+    check('site A receipt added ($20)', r.status === 200 && r.data.workOrder.materialsSubtotal === 20);
+    r = await req('/api/manager/work-orders', { method: 'POST', cookie, body: { siteId: siteB.id, title: 'Straighten fence panel', assignedEmployeeId: tech.id } });
+    const cwoB = r.data.workOrder;
+    r = await req(`/api/me/work-orders/${cwoB.id}/job-in`, { method: 'POST', device: techDevice, body: {} });
+    const csB = r.data.session;
+    r = await req(`/api/manager/work-orders/${cwoB.id}/sessions/${csB.id}/close`, { method: 'POST', cookie, body: { endAt: csB.startAt + 30 * 60000 } });
+    check('site B session closed at exactly 0.5 hour', r.status === 200);
+    r = await req(`/api/me/work-orders/${cwoB.id}/receipts`, { method: 'POST', device: techDevice, body: { amount: 5.50, vendor: 'Depot', photo: JPEG } });
+    check('site B receipt added ($5.50)', r.status === 200 && r.data.workOrder.materialsSubtotal === 5.5);
+    r = await req('/api/manager/customers', { cookie });
+    const custRow = r.data.customers.find((c) => c.id === cust.id);
+    check('customer rollup counts: 2 sites, 2 open WOs, 2 unreviewed reports', !!custRow && custRow.siteCount === 2 && custRow.openWorkOrders === 2 && custRow.unreviewedReports === 2, JSON.stringify(custRow));
+    r = await req(`/api/manager/customers/${cust.id}/detail`, { cookie });
+    check('customer detail aggregates totals across sites (1.50 h, $25.50)', r.status === 200 && r.data.totals.totalHours === 1.5 && r.data.totals.materialsSubtotal === 25.5 && r.data.totals.reportCount === 2 && r.data.totals.workOrderCount === 2, JSON.stringify(r.data.totals));
+    const sdA = (r.data.siteDetails || []).find((x) => x.site.id === siteA.id);
+    const sdB = (r.data.siteDetails || []).find((x) => x.site.id === siteB.id);
+    check('per-site totals inside the customer: A = 1 h / $20, B = 0.5 h / $5.50', !!sdA && sdA.totalHours === 1 && sdA.materialsSubtotal === 20 && !!sdB && sdB.totalHours === 0.5 && sdB.materialsSubtotal === 5.5, JSON.stringify(r.data.siteDetails));
+    check('customer detail lists both sites, both reports, both work orders', r.data.sites.length === 2 && r.data.reports.length === 2 && r.data.workOrders.length === 2);
+    r = await req(`/api/manager/customers/${cust.id}`, { method: 'DELETE', cookie });
+    check('deleting a customer WITH sites is blocked (reassign first)', r.status === 400 && /reassign/i.test(r.data.error), JSON.stringify(r.data));
+    r = await req(`/api/manager/customers/${cust.id}`, { method: 'PUT', cookie, body: { active: false } });
+    check('customer can be deactivated (history kept)', r.status === 200 && r.data.customer.active === false);
+    r = await req('/api/manager/sites', { method: 'POST', cookie, body: { name: 'Site For Inactive', customerId: cust.id } });
+    check('assigning a site to an INACTIVE customer rejected', r.status === 400);
+    r = await req(`/api/manager/customers/${cust.id}`, { method: 'PUT', cookie, body: { active: true, notes: 'Net 15' } });
+    check('customer reactivated + edited', r.status === 200 && r.data.customer.active === true && r.data.customer.notes === 'Net 15');
+    r = await req('/api/sites', { device: techDevice });
+    const siteAView = r.data.sites.find((s) => s.id === siteA.id);
+    check('employee site payload shows the customer NAME for display', !!siteAView && siteAView.customerName === 'Eclipse Property Management', JSON.stringify(siteAView));
+    const empSitesText = JSON.stringify(r.data);
+    check('employee payloads contain NO customer contact details', !empSitesText.includes('510-555-0100') && !empSitesText.includes('ap@eclipse.example') && !empSitesText.includes('Angelica Canal') && !empSitesText.includes('Net 15'));
+    const monCust = await (await fetch(BASE + '/api/monitor/summary', { headers: { 'X-Monitor-Key': mkey } })).json();
+    check('monitor summary work orders carry customerName', [...monCust.workOrders.open, ...monCust.workOrders.inProgress].some((x) => x.customerName === 'Eclipse Property Management'));
+    check('monitor summary unreviewed reports carry customerName', monCust.unreviewedReports.some((x) => x.customerName === 'Eclipse Property Management'));
+    check('app.js has the Customers tab + Setup customer dropdowns', appJs.includes("customers: 'Customers'") && appJs.includes('customers: drawCustomers') && appJs.includes('id="nsCust"') && appJs.includes('id="esCust"'));
+
+    console.log('\n— Migration: legacy DB without customers —');
+    const migDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clockin-mig-'));
+    fs.writeFileSync(path.join(migDir, 'db.json'), JSON.stringify({
+      nextId: 50, seq: 3, managerPasswordHash: null, employees: [],
+      sites: [{ id: 7, name: 'Legacy Site', address: '1 Old Way', lat: 37.1, lng: -122.1, radiusFt: 300, tagId: 'LEGACY', active: true }],
+      punches: [], shifts: [],
+    }));
+    const migOut = execFileSync('node', ['-e',
+      `const { Store } = require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'store.js'))}); const st = new Store(${JSON.stringify(migDir)}); const s = st.db.sites[0]; console.log(JSON.stringify({ customers: st.db.customers, customerId: 'customerId' in s ? s.customerId : 'missing' }));`,
+    ], { encoding: 'utf8' });
+    const mig = JSON.parse(migOut.trim().split('\n').pop());
+    check('legacy DB loads: customers defaults to [] and site customerId normalizes to null', Array.isArray(mig.customers) && mig.customers.length === 0 && mig.customerId === null, migOut);
+
+    console.log('\n— Manager password: change + env recovery —');
+    r = await req('/api/manager/change-password', { method: 'POST', body: { currentPassword: 'test-pass-123', newPassword: 'whatever-123' } });
+    check('change-password requires a manager session', r.status === 401);
+    r = await req('/api/manager/login', { method: 'POST', body: { password: 'test-pass-123' } });
+    const cookie2 = (r.headers.get('set-cookie') || '').split(';')[0];
+    check('second manager session opened (for invalidation check)', r.status === 200 && cookie2.startsWith('mgr=') && cookie2 !== cookie);
+    r = await req('/api/manager/change-password', { method: 'POST', cookie, body: { currentPassword: 'not-the-password', newPassword: 'new-pass-456' } });
+    check('wrong current password rejected (401)', r.status === 401);
+    r = await req('/api/manager/change-password', { method: 'POST', cookie, body: { currentPassword: 'test-pass-123', newPassword: 'short' } });
+    check('new password under 8 characters rejected', r.status === 400);
+    r = await req('/api/manager/change-password', { method: 'POST', cookie, body: { currentPassword: 'test-pass-123', newPassword: 'new-pass-456' } });
+    check('password changed (current = env-seeded password)', r.status === 200 && r.data.ok === true, JSON.stringify(r.data));
+    r = await req('/api/manager/board', { cookie: cookie2 });
+    check('OTHER manager sessions are invalidated by the change', r.status === 401);
+    r = await req('/api/manager/board', { cookie });
+    check('the session that changed the password stays valid', r.status === 200);
+    r = await req('/api/manager/login', { method: 'POST', body: { password: 'new-pass-456' } });
+    const cookie3 = (r.headers.get('set-cookie') || '').split(';')[0];
+    check('login with the NEW password works', r.status === 200 && cookie3.startsWith('mgr='));
+    r = await req('/api/manager/change-password', { method: 'POST', cookie: cookie3, body: { currentPassword: 'new-pass-456', newPassword: 'third-pass-789' } });
+    check('second change works (current = in-app password)', r.status === 200);
+    r = await req('/api/manager/login', { method: 'POST', body: { password: 'new-pass-456' } });
+    check('the previous in-app password stops working', r.status === 401);
+    r = await req('/api/manager/login', { method: 'POST', body: { password: 'third-pass-789' } });
+    check('login with the newest password works', r.status === 200);
+    r = await req('/api/manager/login', { method: 'POST', body: { password: 'test-pass-123' } });
+    check('ENV recovery login still works (MANAGER_PASSWORD is a standing credential)', r.status === 200, 'got ' + r.status);
+    r = await req('/api/manager/login', { method: 'POST', body: { password: 'third-pass-789' } });
+    const cookie4 = (r.headers.get('set-cookie') || '').split(';')[0];
+    r = await req('/api/manager/history?entityType=manager', { cookie: cookie4 });
+    const pwEntries = r.data.history.filter((h) => h.action === 'password_changed');
+    check('password changes are history-logged', pwEntries.length === 2, 'got ' + pwEntries.length);
+    check('history entries contain NO password material', !JSON.stringify(pwEntries).includes('new-pass-456') && !JSON.stringify(pwEntries).includes('third-pass-789') && !JSON.stringify(pwEntries).includes('test-pass-123'));
+    check('app.js has the Setup Manager password card + recovery hint', appJs.includes('change-password') && appJs.includes('MANAGER_PASSWORD value in Render always works'));
 
     console.log('\n— Frontend serves —');
     const home = await fetch(BASE + '/');

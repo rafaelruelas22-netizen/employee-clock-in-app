@@ -40,7 +40,7 @@ if (!db.sites.length) {
     id: store.id(), name: 'Oakwood Club',
     address: '4000 Mount Diablo Blvd Lafayette, CA 94549 United States',
     lat: 37.8901, lng: -122.1491, radiusFt: 500,
-    tagId: '53:02:59:4D:74:00:01', active: true,
+    tagId: '53:02:59:4D:74:00:01', active: true, customerId: null,
   });
   store.save();
 }
@@ -131,7 +131,10 @@ const TRANSITIONS = {
 };
 
 const pubEmployee = (e) => ({ id: e.id, name: e.name, role: e.role || '', active: e.active, hasPin: !!e.pinHash, lang: e.lang || 'en' });
-const pubSite = (s) => ({ ...s });
+// Sites carry their customer's NAME for display (employee payloads
+// included) — never the customer's contact details, which stay
+// manager-only on the customer record itself.
+const pubSite = (s) => ({ ...s, customerId: s.customerId ?? null, customerName: customerName(s.customerId) });
 const pubPunch = (p) => ({
   ...p,
   photoUrl: p.photoFile ? `/api/photos/${p.photoFile}` : null,
@@ -252,6 +255,37 @@ monitorKey(); // generate + persist on first start
 
 const empName = (id) => (db.employees.find((e) => e.id === id) || {}).name || '(removed)';
 const siteName = (id) => (db.sites.find((s) => s.id === id) || {}).name || '(removed)';
+const customerName = (id) => {
+  if (id == null) return null;
+  const c = db.customers.find((x) => x.id === id);
+  return c ? c.name : null;
+};
+const siteCustomerName = (siteId) => {
+  const s = db.sites.find((x) => x.id === siteId);
+  return s ? customerName(s.customerId) : null;
+};
+// Validate a customerId coming from a manager form: undefined = leave
+// unchanged, null/'' = unassign, otherwise it must be an existing
+// ACTIVE customer.
+function validCustomerId(v) {
+  if (v === undefined) return { skip: true };
+  if (v === null || v === '' || v === 0) return { value: null };
+  const c = db.customers.find((x) => x.id === Number(v));
+  if (!c || !c.active) return { error: 'That customer does not exist (or is inactive).' };
+  return { value: c.id };
+}
+// Manager-facing customer record WITH rollup counts across its sites.
+function pubCustomer(c) {
+  const sites = db.sites.filter((s) => s.customerId === c.id);
+  const siteIds = new Set(sites.map((s) => s.id));
+  return {
+    id: c.id, name: c.name, contactName: c.contactName || '', phone: c.phone || '',
+    email: c.email || '', notes: c.notes || '', active: c.active !== false, createdAt: c.createdAt,
+    siteCount: sites.length,
+    openWorkOrders: db.workOrders.filter((w) => siteIds.has(w.siteId) && (w.status === 'open' || w.status === 'in_progress')).length,
+    unreviewedReports: db.reports.filter((r) => siteIds.has(r.siteId) && r.status === 'submitted').length,
+  };
+}
 const photoUrl = (f) => (f ? `/api/photos/${f}` : null);
 const money2 = (n) => Math.round(n * 100) / 100;
 function savePhotoData(idTag, dataUrl) {
@@ -269,7 +303,7 @@ function fmtClock(ts) {
 
 const pubReport = (r) => ({
   id: r.id, employeeId: r.employeeId, employeeName: r.employeeName,
-  siteId: r.siteId, siteName: r.siteName, title: r.title, body: r.body,
+  siteId: r.siteId, siteName: r.siteName, customerName: siteCustomerName(r.siteId), title: r.title, body: r.body,
   lang: r.lang || 'en', titleEn: r.titleEn || null, bodyEn: r.bodyEn || null,
   translationPending: !!r.translationPending,
   photoUrls: (r.photoFiles || []).map(photoUrl), status: r.status,
@@ -322,7 +356,7 @@ function pubWorkOrder(wo, detail = false, lang = 'en') {
   const totals = woTimeTotals(wo.id);
   const es = lang === 'es';
   const out = {
-    id: wo.id, siteId: wo.siteId, siteName: siteName(wo.siteId),
+    id: wo.id, siteId: wo.siteId, siteName: siteName(wo.siteId), customerName: siteCustomerName(wo.siteId),
     // ES viewers get the cached Spanish title/description (generated on
     // create/edit — never translated per view); English originals ride
     // along as titleEn/descriptionEn.
@@ -757,7 +791,14 @@ async function handle(req, res) {
   if (p === '/api/manager/login' && method === 'POST') {
     const b = await readBody(req);
     if (!db.managerPasswordHash) return err(res, 409, 'No manager password set yet — use first-run setup.');
-    if (!checkSecret(b.password, db.managerPasswordHash)) return err(res, 401, 'Wrong password.');
+    // Login accepts the in-app password OR the MANAGER_PASSWORD env var.
+    // The env var is a standing recovery credential: if the in-app
+    // password is forgotten, change MANAGER_PASSWORD on the host and
+    // redeploy — that value logs the manager in so they can set a new
+    // in-app password (Setup → Manager password).
+    const okHash = checkSecret(b.password, db.managerPasswordHash);
+    const okEnv = !!process.env.MANAGER_PASSWORD && String(b.password || '') === process.env.MANAGER_PASSWORD;
+    if (!okHash && !okEnv) return err(res, 401, 'Wrong password.');
     return startManagerSession(res);
   }
   if (p === '/api/manager/session') return ok(res, { authed: managerAuthed(req), setupNeeded: !db.managerPasswordHash });
@@ -1139,7 +1180,7 @@ async function handle(req, res) {
     if (!key || key !== monitorKey()) return err(res, 401, 'Valid monitor key required.');
     const now = Date.now();
     const brief = (w) => ({
-      id: w.id, title: w.title, siteName: siteName(w.siteId),
+      id: w.id, title: w.title, siteName: siteName(w.siteId), customerName: siteCustomerName(w.siteId),
       assigneeName: assigneeLabel(w), dueDate: w.dueDate || null,
       priority: w.priority, overdue: isOverdue(w),
     });
@@ -1147,7 +1188,7 @@ async function handle(req, res) {
       generatedAt: now,
       unreviewedReports: db.reports.filter((r) => r.status === 'submitted')
         .sort((a, b) => b.seq - a.seq)
-        .map((r) => ({ id: r.id, employeeName: r.employeeName, siteName: r.siteName, title: r.title, at: r.createdAt })),
+        .map((r) => ({ id: r.id, employeeName: r.employeeName, siteName: r.siteName, customerName: siteCustomerName(r.siteId), title: r.title, at: r.createdAt })),
       workOrders: {
         open: db.workOrders.filter((w) => w.status === 'open').map(brief),
         inProgress: db.workOrders.filter((w) => w.status === 'in_progress').map(brief),
@@ -1166,6 +1207,22 @@ async function handle(req, res) {
     if (!managerAuthed(req)) return err(res, 401, 'Manager login required.');
     const b = method === 'GET' ? {} : await readBody(req).catch(() => ({}));
 
+    // manager password change (current session survives; all OTHER
+    // manager sessions are invalidated). The current password may be
+    // the in-app password or the MANAGER_PASSWORD env recovery value.
+    if (p === '/api/manager/change-password' && method === 'POST') {
+      const curOk = checkSecret(b.currentPassword, db.managerPasswordHash)
+        || (!!process.env.MANAGER_PASSWORD && String(b.currentPassword || '') === process.env.MANAGER_PASSWORD);
+      if (!curOk) return err(res, 401, 'Current password is wrong.');
+      if (!b.newPassword || String(b.newPassword).length < 8) return err(res, 400, 'New password must be at least 8 characters.');
+      db.managerPasswordHash = hashSecret(String(b.newPassword));
+      const cookie = (req.headers.cookie || '').split(';').map((s) => s.trim()).find((s) => s.startsWith('mgr='));
+      const myTok = cookie ? cookie.slice(4) : null;
+      for (const tok of [...managerSessions.keys()]) if (tok !== myTok) managerSessions.delete(tok);
+      logHistory({ ...mgrActor, entityType: 'manager', entityId: null, entityTitle: 'Manager password', action: 'password_changed' });
+      store.save();
+      return ok(res, { ok: true });
+    }
     // employees
     if (p === '/api/manager/employees' && method === 'GET') return ok(res, { employees: db.employees.map(pubEmployee) });
     if (p === '/api/manager/employees' && method === 'POST') {
@@ -1192,17 +1249,109 @@ async function handle(req, res) {
         store.save(); return ok(res, { employee: pubEmployee(e) });
       }
     }
+    // customers (a customer owns sites; sites may also be unassigned)
+    if (p === '/api/manager/customers' && method === 'GET') {
+      return ok(res, {
+        customers: db.customers.map(pubCustomer),
+        unassignedSiteCount: db.sites.filter((s) => !s.customerId).length,
+      });
+    }
+    if (p === '/api/manager/customers' && method === 'POST') {
+      if (!b.name || !String(b.name).trim()) return err(res, 400, 'Customer name is required.');
+      const c = {
+        id: store.id(), name: String(b.name).trim(),
+        contactName: String(b.contactName || ''), phone: String(b.phone || ''),
+        email: String(b.email || ''), notes: String(b.notes || ''),
+        active: true, createdAt: Date.now(),
+      };
+      db.customers.push(c);
+      logHistory({ ...mgrActor, entityType: 'customer', entityId: c.id, entityTitle: c.name, action: 'created', changes: { name: { from: null, to: c.name } } });
+      store.save(); return ok(res, { customer: pubCustomer(c) });
+    }
+    const custDetail = p.match(/^\/api\/manager\/customers\/(\d+)\/detail$/);
+    if (custDetail && method === 'GET') {
+      const c = db.customers.find((x) => x.id === Number(custDetail[1]));
+      if (!c) return err(res, 404, 'No such customer.');
+      const sites = db.sites.filter((s) => s.customerId === c.id);
+      const siteIds = new Set(sites.map((s) => s.id));
+      const wos = db.workOrders.filter((w) => siteIds.has(w.siteId)).sort((a, b) => b.seq - a.seq);
+      const reps = db.reports.filter((r) => siteIds.has(r.siteId)).sort((a, b) => b.seq - a.seq);
+      const siteDetails = sites.map((s) => {
+        const sWos = wos.filter((w) => w.siteId === s.id);
+        return {
+          site: pubSite(s),
+          totalHours: round2(sWos.reduce((a, w) => a + woTimeTotals(w.id).totalHours, 0)),
+          materialsSubtotal: money2(sWos.reduce((a, w) => a + materialsSubtotal(w.id), 0)),
+          workOrderCount: sWos.length,
+          reportCount: reps.filter((r) => r.siteId === s.id).length,
+        };
+      });
+      return ok(res, {
+        customer: pubCustomer(c),
+        sites: sites.map(pubSite),
+        siteDetails,
+        reports: reps.map(pubReport),
+        workOrders: wos.map((w) => pubWorkOrder(w)),
+        totals: {
+          totalHours: round2(wos.reduce((a, w) => a + woTimeTotals(w.id).totalHours, 0)),
+          materialsSubtotal: money2(wos.reduce((a, w) => a + materialsSubtotal(w.id), 0)),
+          reportCount: reps.length,
+          workOrderCount: wos.length,
+        },
+      });
+    }
+    const custMatch = p.match(/^\/api\/manager\/customers\/(\d+)$/);
+    if (custMatch && method === 'PUT') {
+      const c = db.customers.find((x) => x.id === Number(custMatch[1]));
+      if (!c) return err(res, 404, 'No such customer.');
+      if (b.name !== undefined && !String(b.name).trim()) return err(res, 400, 'Customer name cannot be empty.');
+      const before = { name: c.name, contactName: c.contactName || '', phone: c.phone || '', email: c.email || '', notes: c.notes || '', active: c.active !== false };
+      if (b.name !== undefined) c.name = String(b.name).trim();
+      if (b.contactName !== undefined) c.contactName = String(b.contactName);
+      if (b.phone !== undefined) c.phone = String(b.phone);
+      if (b.email !== undefined) c.email = String(b.email);
+      if (b.notes !== undefined) c.notes = String(b.notes);
+      if (b.active !== undefined) c.active = !!b.active;
+      const changes = {};
+      for (const k of Object.keys(before)) {
+        const av = k === 'active' ? c.active !== false : (c[k] || '');
+        if (before[k] !== av) changes[k] = { from: before[k], to: av };
+      }
+      if (Object.keys(changes).length) {
+        logHistory({ ...mgrActor, entityType: 'customer', entityId: c.id, entityTitle: c.name, action: 'updated', changes });
+      }
+      store.save(); return ok(res, { customer: pubCustomer(c) });
+    }
+    if (custMatch && method === 'DELETE') {
+      const c = db.customers.find((x) => x.id === Number(custMatch[1]));
+      if (!c) return err(res, 404, 'No such customer.');
+      if (db.sites.some((s) => s.customerId === c.id)) {
+        return err(res, 400, 'This customer still has sites assigned. Reassign its sites to another customer (or to No customer) before deleting it — or deactivate it instead, which keeps its history.');
+      }
+      const snap = { ...c };
+      db.customers = db.customers.filter((x) => x.id !== c.id);
+      logHistory({ ...mgrActor, entityType: 'customer', entityId: snap.id, entityTitle: snap.name, action: 'deleted', snapshot: snap });
+      store.save(); return ok(res, { ok: true });
+    }
     // sites
     if (p === '/api/manager/sites' && method === 'GET') return ok(res, { sites: db.sites.map(pubSite) });
     if (p === '/api/manager/sites' && method === 'POST') {
       if (!b.name) return err(res, 400, 'Name is required.');
-      const s = { id: store.id(), name: String(b.name), address: String(b.address || ''), lat: Number(b.lat) || 0, lng: Number(b.lng) || 0, radiusFt: Number(b.radiusFt) || 400, tagId: String(b.tagId || ''), active: true };
+      const cv = validCustomerId(b.customerId);
+      if (cv.error) return err(res, 400, cv.error);
+      const s = { id: store.id(), name: String(b.name), address: String(b.address || ''), lat: Number(b.lat) || 0, lng: Number(b.lng) || 0, radiusFt: Number(b.radiusFt) || 400, tagId: String(b.tagId || ''), active: true, customerId: cv.skip ? null : cv.value };
       db.sites.push(s); store.save(); return ok(res, { site: pubSite(s) });
     }
     const siteMatch = p.match(/^\/api\/manager\/sites\/(\d+)$/);
     if (siteMatch && method === 'PUT') {
       const s = db.sites.find((x) => x.id === Number(siteMatch[1]));
       if (!s) return err(res, 404, 'No such site.');
+      const custFrom = s.customerId ?? null;
+      if (b.customerId !== undefined) {
+        const cv = validCustomerId(b.customerId);
+        if (cv.error) return err(res, 400, cv.error);
+        s.customerId = cv.value;
+      }
       Object.assign(s, {
         name: b.name !== undefined ? String(b.name) : s.name,
         address: b.address !== undefined ? String(b.address) : s.address,
@@ -1212,6 +1361,13 @@ async function handle(req, res) {
         tagId: b.tagId !== undefined ? String(b.tagId) : s.tagId,
         active: b.active !== undefined ? !!b.active : s.active,
       });
+      const custTo = s.customerId ?? null;
+      if (custTo !== custFrom) {
+        logHistory({
+          ...mgrActor, entityType: 'site', entityId: s.id, entityTitle: s.name, action: 'updated',
+          changes: { customer: { from: customerName(custFrom), to: customerName(custTo) } },
+        });
+      }
       store.save(); return ok(res, { site: pubSite(s) });
     }
     // board + punches

@@ -174,7 +174,7 @@ const STATUS_LABEL_EN = { off: 'Off the clock', working: 'Working', on_lunch: 'O
 const NEXT = { off: [['in', 'punchIn']], working: [['lunch_start', 'lunchStart'], ['break_start', 'breakStart'], ['out', 'punchOut']], on_lunch: [['lunch_end', 'lunchEnd']], on_break: [['break_end', 'breakEnd']] };
 
 function drawEmployee() {
-  const siteOpts = sites.map((s) => `<option value="${s.id}" ${s.id === selSiteId ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+  const siteOpts = sites.map((s) => `<option value="${s.id}" ${s.id === selSiteId ? 'selected' : ''}>${esc(siteLabel(s))}</option>`).join('');
   const site = sites.find((s) => s.id === selSiteId);
   app.innerHTML = `
     <div class="card">
@@ -357,7 +357,7 @@ function drawWork(area) {
         <div class="fix"><button class="small" data-openwo="${w.id}">${t('view')}</button></div></div>`).join('') : `<p class="muted">${t('noWorkOrders')}</p>`}
     </div>
     <div class="card"><h3>${t('fileReport')}</h3>
-      <label>${t('site')}</label><select id="repSite">${sites.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select>
+      <label>${t('site')}</label><select id="repSite">${sites.map((s) => `<option value="${s.id}">${esc(siteLabel(s))}</option>`).join('')}</select>
       <label>${t('reportTitle')}</label><input id="repTitle">
       <label>${t('reportDetails')}</label><textarea id="repBody" rows="3"></textarea>
       <label>${t('reportPhotos')}</label>
@@ -644,14 +644,17 @@ async function renderManagerGate() {
 let mgrUnreviewed = 0; // unreviewed field-report count, shown on the Reports tab label
 function reportsTabLabel() { return mgrUnreviewed > 0 ? `Reports (${mgrUnreviewed})` : 'Reports'; }
 function tabs() {
-  const labels = { board: 'On Site / Punches', workorders: 'Work Orders', reports: reportsTabLabel(), payperiod: 'Pay Period', schedule: 'Schedule', setup: 'Setup' };
-  return `<div class="tabs">${['board', 'workorders', 'reports', 'payperiod', 'schedule', 'setup'].map((t) => `<button data-tab="${t}" class="${mgrTab === t ? 'on' : ''}">${labels[t]}</button>`).join('')}</div>`;
+  const labels = { board: 'On Site / Punches', workorders: 'Work Orders', reports: reportsTabLabel(), customers: 'Customers', payperiod: 'Pay Period', schedule: 'Schedule', setup: 'Setup' };
+  return `<div class="tabs">${['board', 'workorders', 'reports', 'customers', 'payperiod', 'schedule', 'setup'].map((t) => `<button data-tab="${t}" class="${mgrTab === t ? 'on' : ''}">${labels[t]}</button>`).join('')}</div>`;
 }
+// Display label for a site that belongs to a customer: "Customer — Site".
+const siteLabel = (s) => (s && s.customerName ? `${s.customerName} — ${s.name}` : (s ? s.name : ''));
+const custPrefix = (customerName) => (customerName ? esc(customerName) + ' — ' : '');
 async function renderManager() {
   $('#whoami').textContent = 'Manager';
   app.innerHTML = tabs() + '<div id="mgrBody"><p class="muted">Loading…</p></div>';
   app.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { mgrTab = b.dataset.tab; renderManager(); }; });
-  ({ board: drawBoard, workorders: drawWorkOrders, reports: drawReports, payperiod: drawPayPeriod, schedule: drawSchedule, setup: drawSetup })[mgrTab]();
+  ({ board: drawBoard, workorders: drawWorkOrders, reports: drawReports, customers: drawCustomers, payperiod: drawPayPeriod, schedule: drawSchedule, setup: drawSetup })[mgrTab]();
   // Keep the Reports tab label's unreviewed count fresh in the background.
   api('/api/manager/reports').then((r) => {
     if (r.unreviewedCount !== mgrUnreviewed) {
@@ -750,12 +753,12 @@ async function drawBoard() {
 async function drawWorkOrders() {
   const body = $('#mgrBody');
   const [emps, sts, wos] = await Promise.all([api('/api/manager/employees'), api('/api/manager/sites'), api('/api/manager/work-orders')]);
-  const siteOpts = sts.sites.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+  const siteOpts = sts.sites.map((s) => `<option value="${s.id}">${esc(siteLabel(s))}</option>`).join('');
   body.innerHTML = `
     <div class="card"><h3>Work Orders</h3>
       ${wos.workOrders.length ? wos.workOrders.map((w) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
         <div><strong>${esc(w.title)}</strong> <span class="pill ${w.status}">${w.status.replace('_', ' ')}</span><br>
-        <span class="muted">${esc(w.siteName)} · ${esc(w.assigneeName)}${w.dueDate ? ` · due ${w.dueDate}` : ''}${w.overdue ? ` · <span class="overdue">OVERDUE</span>` : ''} · ${w.totalHours} h · $${w.materialsSubtotal.toFixed(2)} materials</span></div>
+        <span class="muted">${custPrefix(w.customerName)}${esc(w.siteName)} · ${esc(w.assigneeName)}${w.dueDate ? ` · due ${w.dueDate}` : ''}${w.overdue ? ` · <span class="overdue">OVERDUE</span>` : ''} · ${w.totalHours} h · $${w.materialsSubtotal.toFixed(2)} materials</span></div>
         <div class="fix"><button class="small" data-openmwo="${w.id}">Open</button></div></div>`).join('') : '<p class="muted">No work orders yet.</p>'}
       <h4>New work order</h4>
       <div class="tabs" id="woCreateTabs"><button data-wctab="details" class="on">Details</button><button data-wctab="assign">Assign to</button><button data-wctab="photos">Reference photos</button></div>
@@ -822,7 +825,7 @@ async function drawReports() {
     <div class="card"><h3>Field reports ${reps.unreviewedCount ? `<span class="pill" style="background:#fdeec9;color:#8a6100">${reps.unreviewedCount} unreviewed</span>` : ''}</h3>
       ${reps.reports.length ? reps.reports.map((r) => `<div style="border-bottom:1px solid var(--line);padding:7px 0">
         <strong>${esc(r.lang === 'es' && r.titleEn ? r.titleEn : r.title)}</strong> <span class="pill ${r.status}">${r.status}</span><br>
-        <span class="muted">${esc(r.employeeName)} · ${esc(r.siteName)} · ${fmtDT(r.createdAt)}${r.translationPending ? ' · translation pending' : ''}</span>
+        <span class="muted">${esc(r.employeeName)} · ${custPrefix(r.customerName)}${esc(r.siteName)} · ${fmtDT(r.createdAt)}${r.translationPending ? ' · translation pending' : ''}</span>
         <div data-report-body="${r.id}">${esc(r.lang === 'es' && r.bodyEn ? r.bodyEn : r.body || '')}</div>
         ${r.lang === 'es' ? `<button class="small secondary" data-origreport="${r.id}">View original (Spanish)</button>` : ''}
         ${r.photoUrls && r.photoUrls.length ? `<div>${r.photoUrls.map((u) => `<img class="thumb" src="${u}" onclick="enlarge('${u}')">`).join('')}</div>` : ''}
@@ -841,6 +844,156 @@ async function drawReports() {
     b.textContent = showingOriginal ? 'View original (Spanish)' : 'View translation (English)';
     b.dataset.showing = showingOriginal ? '' : 'orig';
   }; });
+}
+
+// ---------------- manager: customers ----------------
+// A customer owns sites (sites may also be unassigned). Customer and
+// site detail views live inside this tab; opening a work order reuses
+// the existing manager WO detail, and report rows jump to the Reports
+// tab (the existing reports view).
+let custView = null; // null = customer list | {customerId} | {siteId}
+let setupPreselectCustomer = null; // "Add site" shortcut from a customer
+async function drawCustomers() {
+  const body = $('#mgrBody');
+  if (custView && custView.siteId) return drawCustSite(custView.siteId);
+  if (custView && custView.customerId) return drawCustomerDetail(custView.customerId);
+  const [custs, sts] = await Promise.all([api('/api/manager/customers'), api('/api/manager/sites')]);
+  const unassigned = sts.sites.filter((s) => !s.customerId);
+  body.innerHTML = `
+    <div class="card"><h3>Customers</h3>
+      ${custs.customers.length ? custs.customers.map((c) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
+        <div><strong>${esc(c.name)}</strong>${c.active ? '' : ' · <span class="err">inactive</span>'}<br>
+        <span class="muted">${c.siteCount} site${c.siteCount === 1 ? '' : 's'} · ${c.openWorkOrders} open work order${c.openWorkOrders === 1 ? '' : 's'} · ${c.unreviewedReports} unreviewed report${c.unreviewedReports === 1 ? '' : 's'}</span></div>
+        <div class="fix"><button class="small" data-opencust="${c.id}">Open</button></div></div>`).join('') : '<p class="muted">No customers yet. Add your first customer below, then assign sites to it (here or in Setup).</p>'}
+      ${unassigned.length ? `<div class="row" style="padding:8px 0">
+        <div><strong>Unassigned sites</strong><br><span class="muted">${unassigned.length} site${unassigned.length === 1 ? '' : 's'} with no customer: ${unassigned.map((s) => esc(s.name)).join(', ')}</span></div>
+        <div class="fix"><button class="small secondary" id="openUnassigned">View</button></div></div>` : ''}
+      <div id="unassignedBox"></div>
+      <h4>Add a customer</h4>
+      <label>Customer name</label><input id="cuName">
+      <label>Contact name</label><input id="cuContact">
+      <div class="row"><div><label>Phone</label><input id="cuPhone"></div><div><label>Email</label><input id="cuEmail"></div></div>
+      <label>Notes</label><textarea id="cuNotes" rows="2"></textarea>
+      <button id="cuAdd">Add customer</button> <span class="err" id="cuErr"></span>
+    </div>`;
+  body.querySelectorAll('[data-opencust]').forEach((b) => { b.onclick = () => { custView = { customerId: Number(b.dataset.opencust) }; drawCustomers(); }; });
+  const unBtn = $('#openUnassigned');
+  if (unBtn) unBtn.onclick = () => {
+    $('#unassignedBox').innerHTML = unassigned.map((s) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
+      <div><strong>${esc(s.name)}</strong><br><span class="muted">${esc(s.address)}</span></div>
+      <div class="fix"><button class="small" data-opensite="${s.id}">Open</button></div></div>`).join('');
+    $('#unassignedBox').querySelectorAll('[data-opensite]').forEach((b) => { b.onclick = () => { custView = { siteId: Number(b.dataset.opensite) }; drawCustomers(); }; });
+  };
+  $('#cuAdd').onclick = async () => {
+    try {
+      await api('/api/manager/customers', { method: 'POST', body: { name: $('#cuName').value, contactName: $('#cuContact').value, phone: $('#cuPhone').value, email: $('#cuEmail').value, notes: $('#cuNotes').value } });
+      toast('Customer added ✓'); drawCustomers();
+    } catch (e) { $('#cuErr').textContent = e.message; }
+  };
+}
+
+async function drawCustomerDetail(id) {
+  const body = $('#mgrBody');
+  const d = await api('/api/manager/customers/' + id + '/detail');
+  const c = d.customer;
+  body.innerHTML = `
+    <div class="row"><div class="fix"><button class="secondary small" id="custBack">← Customers</button></div>
+    <div><h3 style="margin:4px 0">${esc(c.name)}</h3>
+    <span class="muted">${c.contactName ? esc(c.contactName) + ' · ' : ''}${c.phone ? esc(c.phone) + ' · ' : ''}${c.email ? esc(c.email) : ''}${c.active ? '' : ' · <span class="err">inactive</span>'}</span></div></div>
+    ${c.notes ? `<div class="card"><p style="margin:0">${esc(c.notes)}</p></div>` : ''}
+    <div class="card"><h3>Sites (${d.sites.length})</h3>
+      ${d.siteDetails.length ? d.siteDetails.map((sd) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
+        <div><strong>${esc(sd.site.name)}</strong><br><span class="muted">${esc(sd.site.address)} · ${sd.workOrderCount} work orders · ${sd.reportCount} reports · ${sd.totalHours} h · $${sd.materialsSubtotal.toFixed(2)} materials</span></div>
+        <div class="fix"><button class="small" data-opensite="${sd.site.id}">Open</button></div></div>`).join('') : '<p class="muted">No sites assigned to this customer yet.</p>'}
+      <div class="row"><button class="secondary" id="custAddSite">Add a site for this customer</button></div>
+      <p class="muted">Opens Setup's site form with this customer preselected — or assign an existing site from its site page here, or from Setup.</p>
+    </div>
+    <div class="card"><h3>History — all sites</h3>
+      <p><strong>${d.totals.totalHours} job hours</strong> · <strong>$${d.totals.materialsSubtotal.toFixed(2)} materials</strong> · ${d.totals.workOrderCount} work orders · ${d.totals.reportCount} reports</p>
+      <h4>Work orders</h4>
+      ${d.workOrders.length ? d.workOrders.map((w) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
+        <div><strong>${esc(w.title)}</strong> <span class="pill ${w.status}">${w.status.replace('_', ' ')}</span><br>
+        <span class="muted">${esc(w.siteName)} · ${esc(w.assigneeName)}${w.dueDate ? ` · due ${w.dueDate}` : ''}${w.overdue ? ' · <span class="overdue">OVERDUE</span>' : ''} · ${w.totalHours} h</span></div>
+        <div class="fix"><button class="small" data-openmwo="${w.id}">Open</button></div></div>`).join('') : '<p class="muted">No work orders for this customer yet.</p>'}
+      <h4>Field reports</h4>
+      ${d.reports.length ? d.reports.map((r) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
+        <div><strong>${esc(r.lang === 'es' && r.titleEn ? r.titleEn : r.title)}</strong> <span class="pill ${r.status}">${r.status}</span><br>
+        <span class="muted">${esc(r.employeeName)} · ${esc(r.siteName)} · ${fmtDT(r.createdAt)}</span></div>
+        <div class="fix"><button class="small secondary" data-openreport="${r.id}">View</button></div></div>`).join('') : '<p class="muted">No reports for this customer yet.</p>'}
+    </div>
+    <div class="card"><h3>Edit customer</h3>
+      <label>Customer name</label><input id="ceName" value="${esc(c.name)}">
+      <label>Contact name</label><input id="ceContact" value="${esc(c.contactName)}">
+      <div class="row"><div><label>Phone</label><input id="cePhone" value="${esc(c.phone)}"></div><div><label>Email</label><input id="ceEmail" value="${esc(c.email)}"></div></div>
+      <label>Notes</label><textarea id="ceNotes" rows="2">${esc(c.notes)}</textarea>
+      <label class="row"><input type="checkbox" id="ceActive" style="width:auto" ${c.active ? 'checked' : ''}> Active (inactive customers are hidden from pickers but keep their history)</label>
+      <div class="row"><button id="ceSave">Save changes</button><button class="danger" id="ceDelete">Delete customer</button></div>
+      <p class="err" id="ceErr"></p>
+      <p class="muted">A customer can only be deleted once it has no sites — reassign its sites first. Deactivating is usually the better choice.</p>
+    </div>`;
+  $('#custBack').onclick = () => { custView = null; drawCustomers(); };
+  body.querySelectorAll('[data-opensite]').forEach((b) => { b.onclick = () => { custView = { siteId: Number(b.dataset.opensite) }; drawCustomers(); }; });
+  body.querySelectorAll('[data-openmwo]').forEach((b) => { b.onclick = () => renderMgrWo(Number(b.dataset.openmwo)); });
+  body.querySelectorAll('[data-openreport]').forEach((b) => { b.onclick = () => { mgrTab = 'reports'; renderManager(); }; });
+  $('#custAddSite').onclick = () => { setupPreselectCustomer = id; mgrTab = 'setup'; renderManager(); };
+  $('#ceSave').onclick = async () => {
+    try {
+      await api('/api/manager/customers/' + id, { method: 'PUT', body: { name: $('#ceName').value, contactName: $('#ceContact').value, phone: $('#cePhone').value, email: $('#ceEmail').value, notes: $('#ceNotes').value, active: $('#ceActive').checked } });
+      toast('Customer updated ✓'); drawCustomers();
+    } catch (e) { $('#ceErr').textContent = e.message; }
+  };
+  $('#ceDelete').onclick = async () => {
+    if (!confirm('Delete this customer? This only works if it has no sites.')) return;
+    try { await api('/api/manager/customers/' + id, { method: 'DELETE' }); toast('Customer deleted ✓'); custView = null; drawCustomers(); }
+    catch (e) { $('#ceErr').textContent = e.message; }
+  };
+}
+
+async function drawCustSite(siteId) {
+  const body = $('#mgrBody');
+  const [sts, custs, wos, reps] = await Promise.all([api('/api/manager/sites'), api('/api/manager/customers'), api('/api/manager/work-orders'), api('/api/manager/reports')]);
+  const site = sts.sites.find((s) => s.id === siteId);
+  if (!site) { custView = null; return drawCustomers(); }
+  const siteWos = wos.workOrders.filter((w) => w.siteId === siteId);
+  const siteReps = reps.reports.filter((r) => r.siteId === siteId);
+  const totalHours = siteWos.reduce((a, w) => a + w.totalHours, 0);
+  const totalMat = siteWos.reduce((a, w) => a + w.materialsSubtotal, 0);
+  const custOpts = [`<option value="" ${!site.customerId ? 'selected' : ''}>No customer</option>`]
+    .concat(custs.customers.map((c) => `<option value="${c.id}" ${c.id === site.customerId ? 'selected' : ''}>${esc(c.name)}${c.active ? '' : ' (inactive)'}</option>`)).join('');
+  body.innerHTML = `
+    <div class="row"><div class="fix"><button class="secondary small" id="siteBack">← ${site.customerId ? 'Customer' : 'Customers'}</button></div>
+    <div><h3 style="margin:4px 0">${esc(site.name)}</h3>
+    <span class="muted">${site.customerName ? 'Customer: ' + esc(site.customerName) : 'No customer assigned'}</span></div></div>
+    <div class="card"><h3>Site</h3>
+      <p style="margin-top:0">${esc(site.address)}<br>
+      <span class="muted">Geofence: ${site.radiusFt} ft around ${site.lat}, ${site.lng} · Tag ID: ${esc(site.tagId || '(none)')}${site.active ? '' : ' · <span class="err">inactive</span>'}</span></p>
+      <label>Move to another customer</label><select id="siteCustSel">${custOpts}</select>
+      <button id="siteCustSave">Save customer</button> <span class="err" id="siteCustErr"></span>
+      <p class="muted">Geofence center, radius and tag are edited in Setup → Job sites.</p>
+    </div>
+    <div class="card"><h3>History at this site</h3>
+      <p><strong>${Math.round(totalHours * 100) / 100} job hours</strong> · <strong>$${totalMat.toFixed(2)} materials</strong></p>
+      <h4>Work orders</h4>
+      ${siteWos.length ? siteWos.map((w) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
+        <div><strong>${esc(w.title)}</strong> <span class="pill ${w.status}">${w.status.replace('_', ' ')}</span><br>
+        <span class="muted">${esc(w.assigneeName)}${w.dueDate ? ` · due ${w.dueDate}` : ''} · ${w.totalHours} h · $${w.materialsSubtotal.toFixed(2)}</span></div>
+        <div class="fix"><button class="small" data-openmwo="${w.id}">Open</button></div></div>`).join('') : '<p class="muted">No work orders at this site yet.</p>'}
+      <h4>Field reports</h4>
+      ${siteReps.length ? siteReps.map((r) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
+        <div><strong>${esc(r.lang === 'es' && r.titleEn ? r.titleEn : r.title)}</strong> <span class="pill ${r.status}">${r.status}</span><br>
+        <span class="muted">${esc(r.employeeName)} · ${fmtDT(r.createdAt)}</span></div>
+        <div class="fix"><button class="small secondary" data-openreport="${r.id}">View</button></div></div>`).join('') : '<p class="muted">No reports at this site yet.</p>'}
+    </div>`;
+  $('#siteBack').onclick = () => { custView = site.customerId ? { customerId: site.customerId } : null; drawCustomers(); };
+  body.querySelectorAll('[data-openmwo]').forEach((b) => { b.onclick = () => renderMgrWo(Number(b.dataset.openmwo)); });
+  body.querySelectorAll('[data-openreport]').forEach((b) => { b.onclick = () => { mgrTab = 'reports'; renderManager(); }; });
+  $('#siteCustSave').onclick = async () => {
+    try {
+      const v = $('#siteCustSel').value;
+      await api('/api/manager/sites/' + siteId, { method: 'PUT', body: { customerId: v ? Number(v) : null } });
+      toast('Site customer updated ✓'); drawCustomers();
+    } catch (e) { $('#siteCustErr').textContent = e.message; }
+  };
 }
 
 // ---------------- manager: work order detail ----------------
@@ -932,7 +1085,7 @@ async function renderMgrWo(id, tab) {
   }
   body.innerHTML = `
     <div class="row"><div class="fix"><button class="secondary small" id="mwBack">← Work Orders</button></div>
-    <div><h3 style="margin:4px 0">${esc(wo.titleEn)}</h3><span class="muted">${esc(wo.siteName)} · assigned to ${esc(wo.assigneeName)}</span></div></div>
+    <div><h3 style="margin:4px 0">${esc(wo.titleEn)}</h3><span class="muted">${custPrefix(wo.customerName)}${esc(wo.siteName)} · assigned to ${esc(wo.assigneeName)}</span></div></div>
     <div class="tabs" style="margin-top:10px">${tabBtn('details', 'Details')}${tabBtn('time', 'Time')}${tabBtn('receipts', 'Receipts')}${tabBtn('photos', 'Photos')}${tabBtn('history', 'History')}</div>
     <div class="card">${html}</div>`;
   $('#mwBack').onclick = () => { mgrWo = null; mgrTab = 'workorders'; renderManager(); };
@@ -1105,8 +1258,9 @@ async function drawSchedule() {
 
 async function drawSetup() {
   const body = $('#mgrBody');
-  const [emps, sts, cfg] = await Promise.all([api('/api/manager/employees'), api('/api/manager/sites'), api('/api/config')]);
+  const [emps, sts, cfg, custs] = await Promise.all([api('/api/manager/employees'), api('/api/manager/sites'), api('/api/config'), api('/api/manager/customers')]);
   const base = cfg.publicBaseUrl || location.origin;
+  const custOpts = (sel) => `<option value="" ${!sel ? 'selected' : ''}>No customer</option>` + custs.customers.map((c) => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}${c.active ? '' : ' (inactive)'}</option>`).join('');
   body.innerHTML = `
     <div class="card"><h3>Crew</h3>
       ${emps.employees.map((e) => `<div class="row"><div><strong>${esc(e.name)}</strong> ${e.role ? '· ' + esc(e.role) : ''} ${e.hasPin ? '· PIN set' : ''} ${e.active ? '' : '· <span class="err">inactive</span>'}<br>
@@ -1122,7 +1276,7 @@ async function drawSetup() {
       Tap <strong>Copy site link</strong>, then in the free NFC Tools app: Write → Add a record → URL/URI → paste → Write → hold the tag to your phone.
       After that one write, tapping the tag opens this app set to that site.</p>
       ${sts.sites.map((s) => `<div class="card"><strong>${esc(s.name)}</strong> — ${esc(s.address)}<br>
-        <span class="muted">Tag ID: ${esc(s.tagId || '(none)')} · Fence: ${s.radiusFt} ft around ${s.lat}, ${s.lng} ${s.active ? '' : '· <span class="err">inactive</span>'}</span><br>
+        <span class="muted">Tag ID: ${esc(s.tagId || '(none)')} · Fence: ${s.radiusFt} ft around ${s.lat}, ${s.lng}${s.customerName ? ' · Customer: ' + esc(s.customerName) : ' · No customer'} ${s.active ? '' : '· <span class="err">inactive</span>'}</span><br>
         <span class="muted">${base}/?tag=${encodeURIComponent(s.tagId || '')}</span>
         <div class="row"><button class="small" data-copysite="${s.id}" data-link="${base}/?tag=${encodeURIComponent(s.tagId || '')}" ${s.tagId ? '' : 'disabled'}>Copy site link</button>
         <button class="small secondary" data-editsite="${s.id}">Edit site</button></div>
@@ -1133,10 +1287,29 @@ async function drawSetup() {
       <div class="row"><button class="secondary" id="nsHere" type="button">Use my current location</button></div>
       <label>Geofence radius (ft)</label><input id="nsRad" type="number" value="500">
       <label>NFC Tag ID</label><input id="nsTag">
-      <button id="nsAdd">Add site</button></div>`;
+      <label>Customer</label><select id="nsCust">${custOpts(setupPreselectCustomer)}</select>
+      <button id="nsAdd">Add site</button></div>
+    <div class="card"><h3>Manager password</h3>
+      <label>Current password</label><input id="cpCur" type="password" autocomplete="current-password">
+      <label>New password (at least 8 characters)</label><input id="cpNew" type="password" autocomplete="new-password">
+      <label>Confirm new password</label><input id="cpConfirm" type="password" autocomplete="new-password">
+      <button id="cpSave">Change password</button> <span class="err" id="cpErr"></span>
+      <p class="muted">Changing your password signs out every other manager session; this one stays signed in. Forgot your password? The MANAGER_PASSWORD value in Render always works for Manager login — change it there to recover.</p>
+    </div>`;
+  if (setupPreselectCustomer) setupPreselectCustomer = null; // consumed by the Add-site form above
+  $('#cpSave').onclick = async () => {
+    const errEl = $('#cpErr');
+    if ($('#cpNew').value !== $('#cpConfirm').value) { errEl.textContent = 'The new passwords do not match.'; return; }
+    try {
+      await api('/api/manager/change-password', { method: 'POST', body: { currentPassword: $('#cpCur').value, newPassword: $('#cpNew').value } });
+      $('#cpCur').value = ''; $('#cpNew').value = ''; $('#cpConfirm').value = '';
+      errEl.textContent = '';
+      toast('Manager password changed ✓');
+    } catch (e) { errEl.textContent = e.message; }
+  };
   $('#neAdd').onclick = async () => { try { await api('/api/manager/employees', { method: 'POST', body: { name: $('#neName').value, role: $('#neRole').value, pin: $('#nePin').value || undefined } }); drawSetup(); } catch (e) { toast(e.message, 6000); } };
   $('#nsHere').onclick = () => navigator.geolocation.getCurrentPosition((pos) => { $('#nsLat').value = pos.coords.latitude.toFixed(6); $('#nsLng').value = pos.coords.longitude.toFixed(6); }, (e) => toast('GPS failed: ' + e.message));
-  $('#nsAdd').onclick = async () => { try { await api('/api/manager/sites', { method: 'POST', body: { name: $('#nsName').value, address: $('#nsAddr').value, lat: Number($('#nsLat').value), lng: Number($('#nsLng').value), radiusFt: Number($('#nsRad').value), tagId: $('#nsTag').value } }); drawSetup(); } catch (e) { toast(e.message, 6000); } };
+  $('#nsAdd').onclick = async () => { try { await api('/api/manager/sites', { method: 'POST', body: { name: $('#nsName').value, address: $('#nsAddr').value, lat: Number($('#nsLat').value), lng: Number($('#nsLng').value), radiusFt: Number($('#nsRad').value), tagId: $('#nsTag').value, customerId: $('#nsCust').value ? Number($('#nsCust').value) : null } }); drawSetup(); } catch (e) { toast(e.message, 6000); } };
   body.querySelectorAll('[data-copysite]').forEach((b) => { b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.link); toast('Site link copied ✓'); } catch { toast('Copy blocked — the link is shown above; copy it by hand.', 6000); } }; });
   body.querySelectorAll('[data-link]').forEach((b) => { b.onclick = async () => {
     const r = await api('/api/manager/employees/' + b.dataset.link + '/link');
@@ -1167,9 +1340,10 @@ async function drawSetup() {
       <div class="row"><div><label>Latitude</label><input id="esLat" value="${s.lat}"></div><div><label>Longitude (negative in CA)</label><input id="esLng" value="${s.lng}"></div></div>
       <label>Radius (ft)</label><input id="esRad" type="number" value="${s.radiusFt}">
       <label>Tag ID</label><input id="esTag" value="${esc(s.tagId)}">
+      <label>Customer</label><select id="esCust">${custOpts(s.customerId)}</select>
       <label class="row"><input type="checkbox" id="esActive" style="width:auto" ${s.active ? 'checked' : ''}> Active</label>
       <button id="esSave">Save site</button>`;
-    $('#esSave').onclick = async () => { await api('/api/manager/sites/' + s.id, { method: 'PUT', body: { name: $('#esName').value, address: $('#esAddr').value, lat: Number($('#esLat').value), lng: Number($('#esLng').value), radiusFt: Number($('#esRad').value), tagId: $('#esTag').value, active: $('#esActive').checked } }); toast('Site updated ✓'); drawSetup(); };
+    $('#esSave').onclick = async () => { await api('/api/manager/sites/' + s.id, { method: 'PUT', body: { name: $('#esName').value, address: $('#esAddr').value, lat: Number($('#esLat').value), lng: Number($('#esLng').value), radiusFt: Number($('#esRad').value), tagId: $('#esTag').value, active: $('#esActive').checked, customerId: $('#esCust').value ? Number($('#esCust').value) : null } }); toast('Site updated ✓'); drawSetup(); };
   }; });
 }
 

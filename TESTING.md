@@ -1,6 +1,6 @@
 # Testing — actual results
 
-Verified locally on 2026-11-30 (Node v24.22.1) with `npm test`
+Verified locally on 2026-12-01 (Node v24.22.1) with `npm test`
 (`test/run-tests.js`). The suite spawns the real server on a test port
 (18741) with a throwaway data directory, a test manager password,
 `PUBLIC_BASE_URL` pointed at itself, `NTFY_BASE_URL` pointed at a
@@ -9,7 +9,7 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**261 checks passed, 0 failed.**
+**311 checks passed, 0 failed.**
 
 ## What was verified
 
@@ -204,6 +204,43 @@ server over HTTP the way phones and the manager browser would.
   checks compute "yesterday" in `America/Los_Angeles` to match the
   server's `APP_TIMEZONE` — in UTC it flipped to LA-today between
   00:00–08:00 UTC and failed spuriously.)
+- **Customers (new):** the customers endpoint requires manager login;
+  the list starts empty with the seeded Oakwood site counted as
+  **unassigned**, and the site payload shows `customerId: null` /
+  `customerName: null` (no customer invented for existing data). A
+  nameless customer is rejected; a full customer is created with zero
+  rollups; a customer with **no sites deletes cleanly**, while deleting
+  one **with sites returns 400** (reassign first). Sites can be created
+  already assigned, assigned and unassigned via site edit (an unknown
+  customer id is rejected), and history logs the customer creation plus
+  the site change with **from → to customer names**. A two-site
+  customer with a report on each site and work orders carrying closed
+  sessions (60 + 30 minutes) and receipts ($20 + $5.50) rolls up to
+  **2 sites / 2 open WOs / 2 unreviewed reports** in the list and
+  **1.50 total hours / $25.50 materials** in the detail, with per-site
+  totals of 1 h / $20 and 0.5 h / $5.50. Deactivation keeps history but
+  assigning a site to an **inactive** customer is rejected. The
+  employee sites payload shows the customer **name** while the payload
+  text is asserted to contain **no** contact name, phone, email, or
+  notes. The monitor summary's work orders and unreviewed reports carry
+  `customerName`. The served `app.js` is asserted to contain the
+  **Customers** tab and the Setup `nsCust`/`esCust` dropdowns.
+- **Migration (new):** a hand-written legacy `db.json` with **no
+  `customers` array and no `customerId` on its site** loads through the
+  real `Store` and normalizes to `customers: []` and
+  `customerId: null`.
+- **Manager password (new):** change-password requires a manager
+  session; a wrong current password gets 401 and a sub-8-character new
+  password gets 400. After a successful change, **other manager
+  sessions are invalidated** (401) while the changing session stays
+  valid, and login with the new password works. A second change makes
+  the previous in-app password stop working (401) while the newest
+  works. The **`MANAGER_PASSWORD` env value still logs in** after the
+  in-app password was changed twice (standing recovery credential), and
+  both changes are history-logged as `password_changed` with the entry
+  JSON asserted to contain **no password material**. The served
+  `app.js` is asserted to contain the Setup password card and the
+  recovery hint.
 - **Frontend:** `GET /` and `GET /?tag=<Oakwood Tag ID>` (the tag-tap
   URL) both return the app page (SPA fallback).
 

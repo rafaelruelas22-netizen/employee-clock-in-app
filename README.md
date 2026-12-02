@@ -60,8 +60,8 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
 - **Manager view:** a tab bar with **On Site / Punches** (the board:
   who's on site now, with clock-in photos; recent punches with photo
   thumbnails, tap to enlarge; outside-fence attempts; phone alerts; the
-  Muse monitoring key), **Work Orders**, **Reports**, **Pay Period**,
-  **Schedule**, and **Setup**. The board also has a **Clock out** button
+  Muse monitoring key), **Work Orders**, **Reports**, **Customers**,
+  **Pay Period**, **Schedule**, and **Setup**. The board also has a **Clock out** button
   for anyone who forgot (manager picks the time; recorded as
   **MANAGER OVERRIDE**, no photo), punch corrections (edit/delete any
   punch, add missed punches as overrides). Employee and site editing
@@ -207,9 +207,59 @@ The app also runs the maintenance side of the business:
   cleared only when the item is actually submitted, and a draft never
   changes a work order's status.
 
+## Customers
+
+Sites can belong to a **customer** (a client company), so all the work
+done for one client rolls up in one place:
+
+- **Model:** a `customers` array in the store — name, contact name,
+  phone, email, notes, active flag — and a nullable `customerId` on
+  each site. Customer contact details are **manager-only**: employee
+  payloads include just the customer **name** next to the site name
+  (e.g. "Eclipse — 900 Market St") for display.
+- **Unassigned sites:** existing databases migrate automatically and
+  non-destructively — every site loads with `customerId: null` and
+  appears under **Unassigned sites** in the Customers tab until the
+  manager assigns it. No customer is ever invented for existing data.
+- **Customers tab (Manager, between Reports and Pay Period):** lists
+  customers with rollup counts (sites, open work orders, unreviewed
+  reports), an add/edit customer form, and a **customer detail** view:
+  the customer's sites and a history rollup across all of them — work
+  orders, field reports, **total job hours** and **materials
+  subtotal**. Tapping a site opens a **site detail** view (site info,
+  its reports/work orders/totals, and a "move to another customer"
+  control; geofence editing stays in Setup). The customer detail also
+  has an **Add site** shortcut that opens Setup's site form with the
+  customer preselected.
+- **Assigning:** Setup's Add/Edit site forms have a **Customer**
+  dropdown (active customers + "No customer"). Deleting a customer is
+  blocked while it still has sites (reassign them first);
+  **deactivating** hides it from pickers but keeps its history.
+- Customer create/edit/delete and site customer changes are written to
+  the history log (site changes record the from → to customer names),
+  and the monitor summary carries `customerName` alongside `siteName`.
+
+## Manager password
+
+- **Change it in the app:** Setup → **Manager password** — enter the
+  current password and a new one (minimum 8 characters). Changing it
+  updates the stored password hash and signs out **every other**
+  manager session; the session making the change stays signed in. The
+  change is history-logged as `password_changed` (no password material
+  is ever logged).
+- **Forgot-password recovery:** the `MANAGER_PASSWORD` environment
+  variable is a **standing recovery credential** — Manager login
+  accepts either the in-app password **or** the current
+  `MANAGER_PASSWORD` value (it also still seeds the password on first
+  start). If the in-app password is forgotten: change
+  `MANAGER_PASSWORD` on the host (Render → service → Environment),
+  redeploy, log in with that value, then set a new in-app password in
+  Setup → Manager password.
+
 ## History / audit log (manager only)
 
-Every mutation to work orders, reports, job sessions, and receipts is
+Every mutation to work orders, reports, job sessions, receipts,
+customers, and the manager password is
 written to an append-only **history**: who (employee or manager), when,
 what action (created, updated with field-by-field *from → to*, status
 changed, session started/ended/deleted, receipt added/deleted, report
