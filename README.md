@@ -137,7 +137,7 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   endpoint. Taps are stored in the database (`tagTaps`), so they
   survive restarts. Every punch also stores the phone's GPS
   coordinates, and the manager punch views (the Board's Recent
-  punches and the Pay Period day drill-down) show them next to the
+  punches and the Hours day drill-down) show them next to the
   distance from the site centre — "37.8901, -122.1491 · 120 ft from
   site" — so the manager can see where each punch came from.
 - **Manager view** (reached only via the **`/manager`** entrance —
@@ -151,7 +151,7 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   recent punches with photo
   thumbnails, tap to enlarge; outside-fence attempts; phone alerts; the
   Muse monitoring key), **Work Orders**, **Reports**, **Customers**,
-  **Team**, **Pay Period**, **GC Schedule**, **Janitor Schedule**, **Work as GC** and **Work as Janitor**
+  **Team**, **GC Hours**, **Janitor Hours**, **GC Schedule**, **Janitor Schedule**, **Work as GC** and **Work as Janitor**
   (field-work modes — see "Field work" below), and **Setup**. The board also has the
   full punch-correction toolkit (next bullet). Employee editing
   (add/edit, PINs, team assignment, activate/deactivate, personal
@@ -186,14 +186,14 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   continuation line under its site, and the night worker counts as
   scheduled on **both** days in the not-scheduled cover list. An end
   time *equal* to the start time is still rejected (zero-length), and
-  **Pay Period** is the pay sheet described below. Work orders and field
+  the **Hours tabs** are the pay sheets described below. Work orders and field
   reports have their **own tabs** (next section) — the **Reports** tab
   label shows the unreviewed count, e.g. "Reports (2)", when there is
   something waiting.
 - **Punch corrections (manager-only, fully audited):** the manager can
   fix any clock-in/clock-out after the fact. **Edit any punch** — time,
   type, site, employee, note — from **On Site / Punches → Recent
-  punches → Edit**, or from **Pay Period → Punches** on a day, which
+  punches → Edit**, or from an **Hours tab → Punches** on a day, which
   opens that day's shifts with every punch listed. Edits are validated
   (real employee/site, valid type, parseable time), keep the punch's
   original recorded position (live status always follows recorded
@@ -206,7 +206,7 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   flagged as a manager correction, no photo. **Add a missed punch**
   (board card) does the same for any punch type. **Delete** removes a
   single punch (with confirm) or a **whole shift** — every punch of
-  one shift, from the Pay Period day view, with confirm. Every
+  one shift, from the Hours day view, with confirm. Every
   correction (add / edit / delete / close shift / delete shift) is
   written to the manager-only **history log** with field-level
   from→to values for edits and full snapshots for deletes, and the
@@ -214,9 +214,44 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   derived from the punches.
 - **Pay periods** are the **1st–15th** and **16th–end of month**. Paid
   hours = shift time − lunch; breaks stay paid and are shown separately.
-  Day-by-day breakdown, crew totals, and **CSV export** for payroll.
+  Day-by-day breakdown, totals, and **CSV export** for payroll.
+- **Hours tabs — one per team (GC Hours / Janitor Hours):** the old
+  single Pay Period tab is split in two because GC and Janitorial are
+  two different companies working in one app. Each tab shows the same
+  pay-period sheet scoped to its team only: the table lists just that
+  team's employees (with the per-day **Punches** drill-down), the
+  totals row sums just that team, and **Export CSV** exports just that
+  team. The endpoint is the same one as before —
+  `GET /api/manager/payperiod?start=…&end=…` — with every employee row
+  now carrying its `team`, plus an optional `&team=gc|janitorial`
+  parameter that filters the rows **and** recomputes the totals (the
+  CSV, generated from the filtered report, is scoped too, and its
+  total row reads GC TOTAL / JANITORIAL TOTAL). With no `team`
+  parameter the whole crew is returned, exactly as before.
+- **Individual report (on both Hours tabs):** an **Individual report**
+  card pulls ONE crew member's hours over a **custom date range**
+  (the manager's example: 11/20/26 – 11/30/26) as a **CSV** or **PDF**
+  download. The card's employee dropdown is scoped to the tab's team
+  (inactive employees included, labelled); From/To are date pickers
+  defaulting to the displayed pay period, and an invalid range is
+  rejected inline. Endpoint (manager-only):
+  `GET /api/manager/reports/employee-hours?employeeId=…&from=YYYY-MM-DD&to=YYYY-MM-DD&format=csv|pdf`
+  — unknown employee 404; malformed dates, from > to, or a range over
+  366 days 400. Both formats carry the same numbers, computed by the
+  same overtime engine as the sheet, so they always agree with it:
+  overtime is classified over **whole workweeks** even when the range
+  starts or ends mid-week, and only in-range days are summed. Contents:
+  a header (employee, range in M/D/YYYY, workweek start), a **Daily
+  Summary** — one row per day with activity: date, site(s), first
+  clock-in, last clock-out, lunch minutes, paid hours, and that day's
+  Reg / OT / DT split — a **TOTAL** row (total paid, Reg, OT, DT), and
+  a **Shift Detail** section with one row per shift (date, site, in,
+  out, lunch minutes, paid hours; a clock-out past midnight is marked
+  "(next day)"). A range with no punches downloads a valid zero report
+  ("No hours recorded in this range."), not an error. Filenames are
+  `<Lastname>-hours-<from>-to-<to>.<csv|pdf>`.
 - **California overtime split (Labor Code §510)** — every paid hour in
-  the Pay Period report is classified **regular / overtime (1.5×) /
+  the Hours reports are classified **regular / overtime (1.5×) /
   double time (2×)**, per day, per workweek, and in the period totals
   (the CSV export carries the same columns plus a summary row per
   workweek, and employees see the split for their own days under
@@ -503,7 +538,7 @@ done for one client rolls up in one place:
   non-destructively — every site loads with `customerId: null` and
   appears under **Unassigned sites** in the Customers tab until the
   manager assigns it. No customer is ever invented for existing data.
-- **Customers tab (Manager, between Reports and Pay Period):** lists
+- **Customers tab (Manager, between Reports and Team):** lists
   customers with rollup counts (sites, open work orders, unreviewed
   reports), an add/edit customer form, and a **customer detail** view:
   the customer's sites and a history rollup across all of them — work
@@ -617,7 +652,7 @@ All tab names have EN + ES labels.
 
 The manager can also do field work **as an employee** — through the
 normal employee flows and rules, not backend overrides (the overrides
-on the Board and Pay Period tabs stay available too).
+on the Board and Hours tabs stay available too).
 
 - **Always his own profile:** field work runs through a single
   employee record that is the manager's **own**, under his own name —

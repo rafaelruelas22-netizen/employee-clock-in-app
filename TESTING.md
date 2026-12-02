@@ -9,8 +9,41 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**839 checks passed, 0 failed.**
+**869 checks passed, 0 failed.**
 
+- **Individual hours reports + GC/Janitor Hours tabs (2026-12-02):**
+  the single Pay Period tab split into **GC Hours** and **Janitor
+  Hours** (two companies in one app — tables, totals, CSV exports and
+  report dropdowns never mix), and each Hours tab gained an
+  **Individual report** card (one crew member, custom From/To dates,
+  **Download CSV** / **Download PDF** via the new manager-only
+  `GET /api/manager/reports/employee-hours`). Fixtures (Jan 2027,
+  Sunday workweeks): a GC employee works Mon–Wed 8h before the range,
+  Thu Jan 14 with a 30-min lunch (8 paid), Fri 8h, Sat Jan 16 8h — so
+  a report for Jan 14–16 (range starts mid-workweek) must total paid
+  24 / reg 16 / OT 8, with Saturday split 0 reg / 8 OT because the
+  pre-range days filled the weekly 40. Checks: the CSV header block
+  (employee, M/D/YYYY range, workweek start), the exact Jan 14 and
+  Jan 16 day rows, the TOTAL row, the Shift Detail section, and the
+  totals agreeing with the Pay Period sheet for the same days; the
+  PDF is a real download (%PDF, >800 bytes, lastname filename) whose
+  text carries the name, range, 24.00 total and both section titles;
+  a janitor's individual CSV totals 8 / 8; a no-punch range returns a
+  valid zero report in both formats; from > to → 400, unknown
+  employee → 404, impossible date → 400, missing/unknown format →
+  400, 367-day range → 400, exactly 366 days → 200, no login and an
+  employee device → 401. Team scoping: pay-period rows now carry
+  `team`; `?team=gc` returns only GC rows with totals equal to the
+  sum of the returned rows (janitor absent), `?team=janitorial` the
+  mirror (GC absent), no parameter still returns both teams, and the
+  team CSVs contain only their team with GC TOTAL / JANITORIAL TOTAL
+  labels. Served-frontend checks: the tab bar carries GC Hours +
+  Janitor Hours in the old Pay Period position (Team → Hours → GC
+  Schedule) with no Pay Period tab, dispatch calls
+  `drawPayPeriod('gc'|'janitorial')`, the fetch and CSV URLs carry
+  `&team=`, and the Individual report card's dropdown is filtered by
+  `e.team === team`. Two pre-existing tab-bar checks were updated to
+  the new tab ids.
 - **Site management moved: Setup → Customers tab (2026-12-02):** the
   entire **Job sites & NFC tags** card (site list, Add Site with the
   Customer dropdown, Edit site, Copy site link — same endpoints and

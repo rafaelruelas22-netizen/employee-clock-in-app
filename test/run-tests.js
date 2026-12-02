@@ -341,7 +341,7 @@ async function main() {
     // Tab bar: the single Schedule tab is gone; two team tabs sit in
     // its place (after Pay Period, before Work as GC).
     const appJsSched = await (await fetch(BASE + '/app.js')).text();
-    check('app.js: manager tab bar has GC Schedule + Janitor Schedule where Schedule was', appJsSched.includes("schedulegc: 'GC Schedule'") && appJsSched.includes("schedulejanitor: 'Janitor Schedule'") && appJsSched.indexOf("'payperiod'") < appJsSched.indexOf("'schedulegc'") && appJsSched.indexOf("'schedulejanitor'") < appJsSched.indexOf("'fieldgc'"), '');
+    check('app.js: manager tab bar has GC Schedule + Janitor Schedule where Schedule was', appJsSched.includes("schedulegc: 'GC Schedule'") && appJsSched.includes("schedulejanitor: 'Janitor Schedule'") && appJsSched.indexOf("'hoursgc'") < appJsSched.indexOf("'schedulegc'") && appJsSched.indexOf("'schedulejanitor'") < appJsSched.indexOf("'fieldgc'"), '');
     check('app.js: no single manager Schedule tab remains', !appJsSched.includes("schedule: 'Schedule'") && !appJsSched.includes("schedule: drawSchedule"));
     check('app.js: the two schedule tabs dispatch to drawSchedule with their team', appJsSched.includes("schedulegc: () => drawSchedule('gc')") && appJsSched.includes("schedulejanitor: () => drawSchedule('janitorial')"));
     // Roster grid: rows are the tab team's active employees only,
@@ -1003,7 +1003,7 @@ async function main() {
     check('WO detail Back returns to the Work Orders tab', appJs.includes("mgrTab = 'workorders'; renderManager();"));
 
     console.log('\n— Manager Team tab: crew management moved out of Setup (served frontend) —');
-    check('manager tab bar has a Team tab between Customers and Pay Period', appJs.includes("team: 'Team'") && appJs.includes("'customers', 'team', 'payperiod'"));
+    check('manager tab bar has a Team tab between Customers and the Hours tabs', appJs.includes("team: 'Team'") && appJs.includes("'customers', 'team', 'hoursgc', 'hoursjanitor'"));
     check('manager dispatch routes the Team tab to drawTeam', appJs.includes('team: drawTeam'));
     const teamSrc = appJs.slice(appJs.indexOf('async function drawTeam()'), appJs.indexOf('async function drawSetup()'));
     check('Team tab contains the whole Crew section (list, add form, edit, Show PIN, personal links, Active toggle)', teamSrc.length > 0 && teamSrc.includes('<h3>Crew</h3>') && teamSrc.includes('id="neName"') && teamSrc.includes('id="neAdd"') && teamSrc.includes('id="neTeam"') && teamSrc.includes('data-showpin') && teamSrc.includes('data-editemp') && teamSrc.includes('data-link=') && teamSrc.includes('id="eeActive"') && teamSrc.includes('id="eeTeam"'));
@@ -2505,6 +2505,113 @@ async function main() {
     }
     check('app.js: On Site rows render the live duration spans (on shift + on lunch / on break)', appJsDur.includes('onsite-dur') && appJsDur.includes('onSiteDurations') && appJsDur.includes('data-label="on shift"') && appJsDur.includes('data-label="on lunch"') && appJsDur.includes('data-label="on break"'));
     check('app.js: a 30s ticker rewrites only the duration text (updateOnSiteDurations / startBoardTicker)', appJsDur.includes('updateOnSiteDurations') && appJsDur.includes('setInterval(updateOnSiteDurations, 30000)') && appJsDur.includes('startBoardTicker'));
+
+    console.log('\n— Individual hours reports (custom range, CSV + PDF) + GC/Janitor Hours tabs —');
+    // Fixtures (Jan 2027, PST). Workweek Sun Jan 10 – Sat Jan 16.
+    // Rita (GC) works Mon–Wed 8h (pre-range), then Thu Jan 14 with a
+    // 30-min lunch (in 8:00, out 4:30 -> 8 paid), Fri Jan 15 8h, and
+    // Sat Jan 16 8h. Her Mon–Fri regular hours fill the weekly 40, so
+    // Saturday classifies 0 reg / 8 OT — a report range starting
+    // mid-workweek (Thu Jan 14) must still show that: paid 24,
+    // reg 16, OT 8 over Jan 14–16.
+    const RT = (date, hm) => Date.parse(`${date}T${hm}:00-08:00`);
+    const addPunch = async (empId, type, ts) => {
+      const rr = await req('/api/manager/punches', { method: 'POST', cookie: mc, body: { employeeId: empId, siteId: oakwood.id, type, ts } });
+      if (rr.status !== 200) throw new Error('addPunch failed ' + JSON.stringify(rr.data));
+    };
+    const addShift8 = async (empId, date) => { await addPunch(empId, 'in', RT(date, '08:00')); await addPunch(empId, 'out', RT(date, '16:00')); };
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Report Rita' } });
+    const rita = r.data.employee;
+    for (const d of ['2027-01-11', '2027-01-12', '2027-01-13', '2027-01-15', '2027-01-16']) await addShift8(rita.id, d);
+    await addPunch(rita.id, 'in', RT('2027-01-14', '08:00'));
+    await addPunch(rita.id, 'lunch_start', RT('2027-01-14', '12:00'));
+    await addPunch(rita.id, 'lunch_end', RT('2027-01-14', '12:30'));
+    await addPunch(rita.id, 'out', RT('2027-01-14', '16:30'));
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Janitor Joe', team: 'janitorial' } });
+    const joe = r.data.employee;
+    await addShift8(joe.id, '2027-01-14');
+
+    // CSV: header block, per-day rows with the split, totals, shift detail.
+    r = await req(`/api/manager/reports/employee-hours?employeeId=${rita.id}&from=2027-01-14&to=2027-01-16&format=csv`, { cookie: mc });
+    check('individual CSV downloads with the lastname filename', r.status === 200 && (r.headers.get('content-type') || '').includes('text/csv') && (r.headers.get('content-disposition') || '').includes('Rita-hours-2027-01-14-to-2027-01-16.csv'), JSON.stringify(r.headers));
+    check('individual CSV header block (employee, US-format range, workweek start)', typeof r.data === 'string' && r.data.includes('Employee,Report Rita') && r.data.includes('Range,1/14/2027 to 1/16/2027') && r.data.includes('Workweek Starts,Sunday'));
+    check('individual CSV day row Jan 14 (lunch 30, 8 paid, 8 reg)', typeof r.data === 'string' && r.data.includes('2027-01-14,Oakwood Club,8:00 AM,4:30 PM,30,8,8,0,0'), String(r.data).slice(0, 400));
+    check('individual CSV day row Jan 16 splits 0 reg / 8 OT (range starts mid-workweek, weekly 40 already filled)', typeof r.data === 'string' && r.data.includes('2027-01-16,Oakwood Club,8:00 AM,4:00 PM,0,8,0,8,0'), String(r.data).slice(0, 400));
+    check('individual CSV TOTAL row (lunch 30, paid 24, reg 16, OT 8, DT 0)', typeof r.data === 'string' && r.data.includes('TOTAL,,,,30,24,16,8,0'));
+    check('individual CSV has the Shift Detail section with per-shift rows', typeof r.data === 'string' && r.data.includes('Shift Detail') && r.data.includes('2027-01-14,Oakwood Club,8:00 AM,4:30 PM,30,8'));
+    // The numbers agree with the Pay Period sheet for the same days.
+    r = await req('/api/manager/payperiod?start=2027-01-14&end=2027-01-16', { cookie: mc });
+    const ritaRow = r.data.employees.find((e) => e.employeeId === rita.id);
+    check('individual report totals match the Pay Period tab for the same days (24 / 16 / 8 / 0)',
+      !!ritaRow && ritaRow.paidH === 24 && ritaRow.regularH === 16 && ritaRow.overtimeH === 8 && ritaRow.doubleTimeH === 0, JSON.stringify(ritaRow));
+
+    // PDF: same numbers, real PDF bytes.
+    const irPdfRes = await fetch(BASE + `/api/manager/reports/employee-hours?employeeId=${rita.id}&from=2027-01-14&to=2027-01-16&format=pdf`, { headers: { Cookie: mc } });
+    const irPdfBuf = Buffer.from(await irPdfRes.arrayBuffer());
+    const irPdfText = irPdfBuf.toString('latin1');
+    check('individual PDF downloads (application/pdf, %PDF, non-trivial size)', irPdfRes.status === 200 && (irPdfRes.headers.get('content-type') || '').includes('application/pdf') && irPdfBuf.slice(0, 5).toString() === '%PDF-' && irPdfBuf.length > 800, 'size ' + irPdfBuf.length);
+    check('individual PDF filename uses the lastname stem', (irPdfRes.headers.get('content-disposition') || '').includes('Rita-hours-2027-01-14-to-2027-01-16.pdf'));
+    check('individual PDF contains the employee name, US range, and totals', irPdfText.includes('Report Rita') && irPdfText.includes('1/14/2027') && irPdfText.includes('24.00') && irPdfText.includes('DAILY SUMMARY') && irPdfText.includes('SHIFT DETAIL'));
+
+    // A janitor's individual report works too (endpoint is team-agnostic).
+    r = await req(`/api/manager/reports/employee-hours?employeeId=${joe.id}&from=2027-01-14&to=2027-01-16&format=csv`, { cookie: mc });
+    check("janitor's individual CSV totals (paid 8, reg 8)", r.status === 200 && typeof r.data === 'string' && r.data.includes('TOTAL,,,,0,8,8,0,0'), String(r.data).slice(0, 300));
+
+    // Empty range: a valid zero report, not an error.
+    r = await req(`/api/manager/reports/employee-hours?employeeId=${rita.id}&from=2027-03-01&to=2027-03-07&format=csv`, { cookie: mc });
+    check('no-punch range CSV is a valid zero report', r.status === 200 && typeof r.data === 'string' && r.data.includes('No hours recorded in this range.'), String(r.data).slice(0, 200));
+    const irEmptyRes = await fetch(BASE + `/api/manager/reports/employee-hours?employeeId=${rita.id}&from=2027-03-01&to=2027-03-07&format=pdf`, { headers: { Cookie: mc } });
+    const irEmptyText = Buffer.from(await irEmptyRes.arrayBuffer()).toString('latin1');
+    check('no-punch range PDF is a valid zero report', irEmptyRes.status === 200 && irEmptyText.includes('%PDF') && irEmptyText.includes('No hours recorded in this range.'));
+
+    // Validation + auth.
+    r = await req(`/api/manager/reports/employee-hours?employeeId=${rita.id}&from=2027-01-16&to=2027-01-14&format=csv`, { cookie: mc });
+    check('individual report: from after to → 400', r.status === 400);
+    r = await req('/api/manager/reports/employee-hours?employeeId=999999&from=2027-01-14&to=2027-01-16&format=csv', { cookie: mc });
+    check('individual report: unknown employee → 404', r.status === 404);
+    r = await req(`/api/manager/reports/employee-hours?employeeId=${rita.id}&from=2027-13-40&to=2027-01-16&format=csv`, { cookie: mc });
+    check('individual report: impossible date → 400', r.status === 400);
+    r = await req(`/api/manager/reports/employee-hours?employeeId=${rita.id}&from=2027-01-14&to=2027-01-16`, { cookie: mc });
+    check('individual report: missing format → 400', r.status === 400);
+    r = await req(`/api/manager/reports/employee-hours?employeeId=${rita.id}&from=2027-01-14&to=2027-01-16&format=xml`, { cookie: mc });
+    check('individual report: format=xml → 400', r.status === 400);
+    r = await req(`/api/manager/reports/employee-hours?employeeId=${rita.id}&from=2027-01-01&to=2028-01-02&format=csv`, { cookie: mc });
+    check('individual report: 367-day range → 400', r.status === 400);
+    r = await req(`/api/manager/reports/employee-hours?employeeId=${rita.id}&from=2027-01-01&to=2028-01-01&format=csv`, { cookie: mc });
+    check('individual report: exactly 366 days is allowed', r.status === 200);
+    r = await req(`/api/manager/reports/employee-hours?employeeId=${rita.id}&from=2027-01-14&to=2027-01-16&format=csv`);
+    check('individual report requires manager login (401)', r.status === 401);
+    r = await req(`/api/manager/reports/employee-hours?employeeId=${rita.id}&from=2027-01-14&to=2027-01-16&format=csv`, { device: techDevice });
+    check('individual report rejects an employee device (401)', r.status === 401);
+
+    // Team scoping on the pay-period payload: rows carry their team,
+    // ?team= filters rows AND totals, and the CSV follows.
+    const sumPaid = (rows) => Math.round(rows.reduce((a, e) => a + e.paidH, 0) * 100) / 100;
+    r = await req('/api/manager/payperiod?start=2027-01-14&end=2027-01-16&team=gc', { cookie: mc });
+    check('GC Hours payload: only GC rows, Rita present, Joe absent, totals = sum of rows',
+      r.status === 200 && r.data.employees.every((e) => e.team === 'gc') && !!r.data.employees.find((e) => e.employeeId === rita.id) && !r.data.employees.find((e) => e.employeeId === joe.id) && Math.abs(r.data.totals.paidH - sumPaid(r.data.employees)) < 0.001,
+      JSON.stringify(r.data.totals));
+    r = await req('/api/manager/payperiod?start=2027-01-14&end=2027-01-16&team=janitorial', { cookie: mc });
+    check('Janitor Hours payload: only janitorial rows, Joe present (8 paid), Rita absent, totals = sum of rows',
+      r.status === 200 && r.data.employees.every((e) => e.team === 'janitorial') && !!r.data.employees.find((e) => e.employeeId === joe.id && e.paidH === 8) && !r.data.employees.find((e) => e.employeeId === rita.id) && Math.abs(r.data.totals.paidH - sumPaid(r.data.employees)) < 0.001,
+      JSON.stringify(r.data.totals));
+    r = await req('/api/manager/payperiod?start=2027-01-14&end=2027-01-16', { cookie: mc });
+    check('unfiltered pay period still shows both teams (back-compat)', r.status === 200 && !!r.data.employees.find((e) => e.employeeId === rita.id) && !!r.data.employees.find((e) => e.employeeId === joe.id));
+    r = await req('/api/manager/payperiod?start=2027-01-14&end=2027-01-16&format=csv&team=gc', { cookie: mc });
+    check('GC Hours CSV contains Rita + GC TOTAL, never Joe', typeof r.data === 'string' && r.data.includes('Report Rita') && r.data.includes('GC TOTAL') && !r.data.includes('Janitor Joe'));
+    r = await req('/api/manager/payperiod?start=2027-01-14&end=2027-01-16&format=csv&team=janitorial', { cookie: mc });
+    check('Janitor Hours CSV contains Joe + JANITORIAL TOTAL, never Rita', typeof r.data === 'string' && r.data.includes('Janitor Joe') && r.data.includes('JANITORIAL TOTAL') && !r.data.includes('Report Rita'));
+
+    // Frontend wiring for the split + the Individual report card.
+    const appJsHours = await (await fetch(BASE + '/app.js')).text();
+    check('app.js: tab bar has GC Hours + Janitor Hours where Pay Period was, in order',
+      appJsHours.includes("hoursgc: 'GC Hours'") && appJsHours.includes("hoursjanitor: 'Janitor Hours'") && !appJsHours.includes("payperiod: 'Pay Period'")
+      && appJsHours.indexOf("'team'") < appJsHours.indexOf("'hoursgc'") && appJsHours.indexOf("'hoursgc'") < appJsHours.indexOf("'hoursjanitor'") && appJsHours.indexOf("'hoursjanitor'") < appJsHours.indexOf("'schedulegc'"));
+    check('app.js: Hours tabs dispatch per team and scope the fetch + CSV by team',
+      appJsHours.includes("hoursgc: () => drawPayPeriod('gc')") && appJsHours.includes("hoursjanitor: () => drawPayPeriod('janitorial')") && appJsHours.includes('&team=${team}'));
+    check('app.js: Individual report card lives in the Hours tabs with a team-scoped dropdown',
+      appJsHours.includes('Individual report') && appJsHours.includes('id="irEmp"') && appJsHours.includes('e.team === team') && appJsHours.includes('id="irFrom"') && appJsHours.includes('id="irTo"')
+      && appJsHours.includes('/api/manager/reports/employee-hours') && appJsHours.includes('Download CSV') && appJsHours.includes('Download PDF'));
 
     console.log('\n— Frontend serves —');
     const home = await fetch(BASE + '/');

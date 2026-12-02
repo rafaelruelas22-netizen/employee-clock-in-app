@@ -975,8 +975,8 @@ async function renderManagerGate() {
 let mgrUnreviewed = 0; // unreviewed field-report count, shown on the Reports tab label
 function reportsTabLabel() { return mgrUnreviewed > 0 ? `Reports (${mgrUnreviewed})` : 'Reports'; }
 function tabs() {
-  const labels = { board: 'On Site / Punches', workorders: 'Work Orders', reports: reportsTabLabel(), customers: 'Customers', team: 'Team', payperiod: 'Pay Period', schedulegc: 'GC Schedule', schedulejanitor: 'Janitor Schedule', fieldgc: 'Work as GC', fieldjanitor: 'Work as Janitor', setup: 'Setup' };
-  return `<div class="tabs">${['board', 'workorders', 'reports', 'customers', 'team', 'payperiod', 'schedulegc', 'schedulejanitor', 'fieldgc', 'fieldjanitor', 'setup'].map((t) => `<button data-tab="${t}" class="${mgrTab === t ? 'on' : ''}">${labels[t]}</button>`).join('')}</div>`;
+  const labels = { board: 'On Site / Punches', workorders: 'Work Orders', reports: reportsTabLabel(), customers: 'Customers', team: 'Team', hoursgc: 'GC Hours', hoursjanitor: 'Janitor Hours', schedulegc: 'GC Schedule', schedulejanitor: 'Janitor Schedule', fieldgc: 'Work as GC', fieldjanitor: 'Work as Janitor', setup: 'Setup' };
+  return `<div class="tabs">${['board', 'workorders', 'reports', 'customers', 'team', 'hoursgc', 'hoursjanitor', 'schedulegc', 'schedulejanitor', 'fieldgc', 'fieldjanitor', 'setup'].map((t) => `<button data-tab="${t}" class="${mgrTab === t ? 'on' : ''}">${labels[t]}</button>`).join('')}</div>`;
 }
 // Display label for a site that belongs to a customer: "Customer — Site".
 const siteLabel = (s) => (s && s.customerName ? `${s.customerName} — ${s.name}` : (s ? s.name : ''));
@@ -990,7 +990,7 @@ async function renderManager() {
   if (mgrTab !== 'fieldgc' && mgrTab !== 'fieldjanitor') fieldMode = null; // leaving the field tabs ends field rendering (the session itself can be reused on return)
   app.innerHTML = tabs() + '<div id="mgrBody"><p class="muted">Loading…</p></div>';
   app.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { mgrTab = b.dataset.tab; renderManager(); }; });
-  ({ board: drawBoard, workorders: drawWorkOrders, reports: drawReports, customers: drawCustomers, team: drawTeam, payperiod: drawPayPeriod, schedulegc: () => drawSchedule('gc'), schedulejanitor: () => drawSchedule('janitorial'), fieldgc: () => enterFieldTab('gc'), fieldjanitor: () => enterFieldTab('janitor'), setup: drawSetup })[mgrTab]();
+  ({ board: drawBoard, workorders: drawWorkOrders, reports: drawReports, customers: drawCustomers, team: drawTeam, hoursgc: () => drawPayPeriod('gc'), hoursjanitor: () => drawPayPeriod('janitorial'), schedulegc: () => drawSchedule('gc'), schedulejanitor: () => drawSchedule('janitorial'), fieldgc: () => enterFieldTab('gc'), fieldjanitor: () => enterFieldTab('janitor'), setup: drawSetup })[mgrTab]();
   // Keep the Reports tab label's unreviewed count fresh in the background.
   api('/api/manager/reports').then((r) => {
     if (r.unreviewedCount !== mgrUnreviewed) {
@@ -1810,36 +1810,59 @@ function periodFor(offset) {
   const end = halfIdx === 0 ? new Date(y, m, 15) : new Date(y, m + 1, 0);
   return { start: dateKey(start), end: dateKey(end), label: start.toLocaleDateString([], { month: 'long', year: 'numeric' }) + (halfIdx === 0 ? ' · 1st–15th' : ' · 16th–end') };
 }
-async function drawPayPeriod() {
+// Hours, one tab per team: the old single Pay Period tab is now GC
+// Hours and Janitor Hours — two different companies in one app, so
+// their tables, totals, exports and individual reports never mix.
+// The server scopes the payload via ?team= (rows + totals + CSV).
+async function drawPayPeriod(team = 'gc') {
   const body = $('#mgrBody');
   const per = periodFor(periodOffset);
+  const teamName = team === 'gc' ? 'GC' : 'Janitor';
   const [r, emps, sts] = await Promise.all([
-    api(`/api/manager/payperiod?start=${per.start}&end=${per.end}`),
+    api(`/api/manager/payperiod?start=${per.start}&end=${per.end}&team=${team}`),
     api('/api/manager/employees'), api('/api/manager/sites')]);
   const dowNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  body.innerHTML = `<div class="card"><h3>Pay period — ${per.label}</h3>
+  body.innerHTML = `<div class="card"><h3>${teamName} hours — pay period ${per.label}</h3>
     <p class="muted">${per.start} to ${per.end} · Paid = shift − lunch · Breaks are paid and shown separately · Tap <strong>Punches</strong> on a day to correct its clock-ins and clock-outs</p>
     <p class="muted">California overtime (Labor Code §510): over 8h in a day = OT (1.5×), over 12h = double time (2×); over 40 regular hours in a workweek = OT; working all 7 days of a workweek makes the 7th day OT/double time. Workweek starts on <strong>${dowNames[r.weekStartDay ?? 0]}</strong> (change it in Setup). Hours only — no pay rates are stored.</p>
     <div class="row"><button class="secondary" id="ppPrev">← Prev</button><button class="secondary" id="ppNext">Next →</button>
     <button id="ppCsv">Export CSV</button></div>
     ${r.employees.length ? `<table><tr><th>Employee</th><th>Gross</th><th>Lunch</th><th>Break</th><th>Paid</th><th>Reg</th><th>OT</th><th>DT</th></tr>
       ${r.employees.map((e) => `<tr><td><strong>${esc(e.name)}</strong>${e.days.map((d) => `<br><span class="muted">${d.date}: ${d.paidH}h paid — ${d.regularH} reg · ${d.overtimeH} OT · ${d.doubleTimeH} DT (gross ${d.grossH}, lunch ${d.lunchH}, break ${d.breakH})</span> <button class="small secondary" data-ppday="${e.employeeId}|${d.date}">Punches</button>`).join('')}${(e.weeks || []).map((w) => `<br><span class="muted">Week ${w.weekStart} – ${w.weekEnd}: ${w.regularH} reg · ${w.overtimeH} OT · ${w.doubleTimeH} DT · ${w.paidH} total</span>`).join('')}</td><td>${e.grossH}</td><td>${e.lunchH}</td><td>${e.breakH}</td><td><strong>${e.paidH}</strong></td><td>${e.regularH}</td><td>${e.overtimeH}</td><td>${e.doubleTimeH}</td></tr>`).join('')}
-      <tr><td><strong>CREW TOTAL</strong></td><td>${r.totals.grossH}</td><td>${r.totals.lunchH}</td><td>${r.totals.breakH}</td><td><strong>${r.totals.paidH}</strong></td><td>${r.totals.regularH}</td><td>${r.totals.overtimeH}</td><td>${r.totals.doubleTimeH}</td></tr></table>`
-      : '<p class="muted">No completed shifts in this period yet.</p>'}
+      <tr><td><strong>${teamName.toUpperCase()} TOTAL</strong></td><td>${r.totals.grossH}</td><td>${r.totals.lunchH}</td><td>${r.totals.breakH}</td><td><strong>${r.totals.paidH}</strong></td><td>${r.totals.regularH}</td><td>${r.totals.overtimeH}</td><td>${r.totals.doubleTimeH}</td></tr></table>`
+      : `<p class="muted">No completed shifts for the ${teamName} team in this period yet.</p>`}
     <div id="ppDetail"></div>
-    </div>`;
-  $('#ppPrev').onclick = () => { periodOffset--; drawPayPeriod(); };
-  $('#ppNext').onclick = () => { periodOffset++; drawPayPeriod(); };
-  $('#ppCsv').onclick = () => { location.href = `/api/manager/payperiod?start=${per.start}&end=${per.end}&format=csv`; };
+    </div>
+  <div class="card"><h3>Individual report</h3>
+    <p class="muted">One crew member's hours over any date range you pick — the same numbers as the sheet above, with the California overtime split. Overtime is figured over whole workweeks, even when the range starts mid-week.</p>
+    <div class="row"><label>Employee <select id="irEmp">${emps.employees.filter((e) => e.team === team).sort((a, b) => a.name.localeCompare(b.name)).map((e) => `<option value="${e.id}">${esc(e.name)}${e.active ? '' : ' (inactive)'}</option>`).join('')}</select></label>
+    <label>From <input type="date" id="irFrom" value="${per.start}"></label>
+    <label>To <input type="date" id="irTo" value="${per.end}"></label></div>
+    <div class="row"><button id="irCsv">Download CSV</button><button class="secondary" id="irPdf">Download PDF</button></div>
+    <p class="err" id="irErr"></p>
+  </div>`;
+  $('#ppPrev').onclick = () => { periodOffset--; drawPayPeriod(team); };
+  $('#ppNext').onclick = () => { periodOffset++; drawPayPeriod(team); };
+  $('#ppCsv').onclick = () => { location.href = `/api/manager/payperiod?start=${per.start}&end=${per.end}&format=csv&team=${team}`; };
+  const irGo = (format) => {
+    const empId = $('#irEmp').value, from = $('#irFrom').value, to = $('#irTo').value, errBox = $('#irErr');
+    if (!empId) { errBox.textContent = 'Pick an employee.'; return; }
+    if (!from || !to) { errBox.textContent = 'Pick both a From and a To date.'; return; }
+    if (from > to) { errBox.textContent = 'The From date must be on or before the To date.'; return; }
+    errBox.textContent = '';
+    location.href = `/api/manager/reports/employee-hours?employeeId=${empId}&from=${from}&to=${to}&format=${format}`;
+  };
+  $('#irCsv').onclick = () => irGo('csv');
+  $('#irPdf').onclick = () => irGo('pdf');
   body.querySelectorAll('[data-ppday]').forEach((b) => { b.onclick = () => {
     const [empId, date] = b.dataset.ppday.split('|');
-    drawPayPeriodDay(Number(empId), date, emps.employees, sts.sites);
+    drawPayPeriodDay(Number(empId), date, emps.employees, sts.sites, team);
   }; });
 }
 
-// Pay Period drill-down: one employee, one day — every shift that day
+// Hours drill-down: one employee, one day — every shift that day
 // with its punches; each punch editable, each shift deletable whole.
-async function drawPayPeriodDay(empId, date, emps, sts) {
+async function drawPayPeriodDay(empId, date, emps, sts, team = 'gc') {
   const box = $('#ppDetail');
   if (!box) return;
   box.innerHTML = '<p class="muted">Loading punches…</p>';
@@ -1861,11 +1884,11 @@ async function drawPayPeriodDay(empId, date, emps, sts) {
     </div>`;
   box.querySelectorAll('[data-edp]').forEach((b) => { b.onclick = () => {
     const p = all.find((x) => x.id === Number(b.dataset.edp));
-    openPunchEditor(box.querySelector(`[data-edbox="${p.id}"]`), p, emps, sts, drawPayPeriod);
+    openPunchEditor(box.querySelector(`[data-edbox="${p.id}"]`), p, emps, sts, () => drawPayPeriod(team));
   }; });
   box.querySelectorAll('[data-delshift]').forEach((b) => { b.onclick = async () => {
     if (!confirm('Delete this WHOLE shift — all its punches and photos? This cannot be undone.')) return;
-    try { await api('/api/manager/punches/shift/' + b.dataset.delshift, { method: 'DELETE' }); toast('Shift deleted ✓'); drawPayPeriod(); }
+    try { await api('/api/manager/punches/shift/' + b.dataset.delshift, { method: 'DELETE' }); toast('Shift deleted ✓'); drawPayPeriod(team); }
     catch (e) { toast(e.message, 6000); }
   }; });
 }

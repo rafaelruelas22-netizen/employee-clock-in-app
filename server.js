@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { Store } = require('./lib/store');
-const { payPeriodReport, computeHours, localDateKey, round2 } = require('./lib/hours');
+const { payPeriodReport, computeHours, localDateKey, round2, splitOvertime } = require('./lib/hours');
 const { buildPdf } = require('./lib/pdf');
 const { buildXlsx } = require('./lib/xlsx');
 const { translateText } = require('./lib/translate');
@@ -1020,6 +1020,150 @@ function buildWorkOrderXlsx(wo) {
     { name: 'Time Log', rows: timeLog },
     { name: 'Receipts', rows: receipts },
   ]);
+}
+
+// ---------- individual employee hours report (custom date range) ----------
+// One crew member, any date range, as CSV or PDF. The day numbers come
+// from the SAME engine as the Pay Period tab — computeHours +
+// splitOvertime over the employee's FULL punch history — so a
+// custom-range report always agrees with the pay-period sheet:
+// overtime is classified over whole workweeks even when the range
+// starts or ends mid-week, and only in-range days are summed.
+function usDate(key) { // YYYY-MM-DD -> M/D/YYYY
+  const [y, m, d] = key.split('-').map(Number);
+  return `${m}/${d}/${y}`;
+}
+function validDateKey(key) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(key || '')) return false;
+  const [y, m, d] = key.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+// Per-shift detail for one employee, paired exactly like computeHours
+// (timestamp order, ties by seq; an 'in' opens a shift, its 'out' — or
+// the next 'in' — closes it; an open lunch is only counted when the
+// 'out' closes it; a still-open shift contributes nothing). Returns
+// closed shifts: {date, siteId, inTs, outTs, lunchMin, paidH} with
+// date = the local date of the clock-in, matching how the pay-period
+// sheet attributes days.
+function employeeShiftDetail(employeeId) {
+  const sorted = db.punches.filter((p) => p.employeeId === employeeId)
+    .sort((a, b) => (a.ts - b.ts) || (a.seq - b.seq));
+  const shifts = [];
+  let start = null, lunchStart = null, lunchMs = 0, siteId = null;
+  const flush = (endTs) => {
+    if (start == null) return;
+    shifts.push({
+      date: localDateKey(start, TIMEZONE), siteId, inTs: start, outTs: endTs,
+      lunchMin: Math.round(lunchMs / 60000),
+      paidH: round2((endTs - start - lunchMs) / 3600000),
+    });
+    start = null; lunchStart = null; lunchMs = 0; siteId = null;
+  };
+  for (const p of sorted) {
+    switch (p.type) {
+      case 'in':
+        flush(p.ts);
+        start = p.ts; siteId = p.siteId; lunchMs = 0; lunchStart = null;
+        break;
+      case 'lunch_start': if (start != null && lunchStart == null) lunchStart = p.ts; break;
+      case 'lunch_end': if (lunchStart != null) { lunchMs += p.ts - lunchStart; lunchStart = null; } break;
+      case 'out':
+        if (start != null) {
+          if (lunchStart != null) { lunchMs += p.ts - lunchStart; lunchStart = null; }
+          flush(p.ts);
+        }
+        break;
+    }
+  }
+  return shifts;
+}
+function employeeHoursReport(emp, from, to, weekStartDow) {
+  const allDays = computeHours(db.punches.filter((p) => p.employeeId === emp.id), TIMEZONE);
+  const split = splitOvertime(allDays, weekStartDow);
+  const shifts = employeeShiftDetail(emp.id).filter((s) => s.date >= from && s.date <= to);
+  const days = allDays.filter((d) => d.date >= from && d.date <= to).map((d) => {
+    const dayShifts = shifts.filter((s) => s.date === d.date);
+    return {
+      ...d, ...(split.get(d.date) || { regularH: 0, overtimeH: 0, doubleTimeH: 0 }),
+      sites: [...new Set(dayShifts.map((s) => siteName(s.siteId)))],
+      firstIn: dayShifts.length ? Math.min(...dayShifts.map((s) => s.inTs)) : null,
+      lastOut: dayShifts.length ? Math.max(...dayShifts.map((s) => s.outTs)) : null,
+      lunchMin: Math.round(d.lunchH * 60),
+      shifts: dayShifts,
+    };
+  });
+  const totals = days.reduce((a, d) => ({
+    paidH: round2(a.paidH + d.paidH), regularH: round2(a.regularH + d.regularH),
+    overtimeH: round2(a.overtimeH + d.overtimeH), doubleTimeH: round2(a.doubleTimeH + d.doubleTimeH),
+    lunchMin: a.lunchMin + d.lunchMin,
+  }), { paidH: 0, regularH: 0, overtimeH: 0, doubleTimeH: 0, lunchMin: 0 });
+  return { employee: emp, from, to, weekStartDow, days, shifts, totals };
+}
+const DOW_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+// Clock-out label with an honest marker when the shift ran past
+// midnight (the row still belongs to the clock-in day).
+const outLabel = (ts, dayKey) => fmtClock(ts) + (localDateKey(ts, TIMEZONE) !== dayKey ? ' (next day)' : '');
+const csvCell = (v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+// CSV layout mirrors the PDF: a Daily Summary table (one row per day,
+// carrying that day's Reg/OT/DT split) with a TOTAL row, then a Shift
+// Detail section with one row per shift.
+function buildEmployeeHoursCsv(rep) {
+  const lines = [];
+  lines.push('Employee Hours Report');
+  lines.push(`Employee,${csvCell(rep.employee.name)}`);
+  lines.push(`Range,${usDate(rep.from)} to ${usDate(rep.to)}`);
+  lines.push(`Workweek Starts,${DOW_NAMES[rep.weekStartDow]}`);
+  lines.push('');
+  if (!rep.days.length) { lines.push('No hours recorded in this range.'); return lines.join('\n'); }
+  lines.push('Daily Summary');
+  lines.push('Date,Site(s),First Clock In,Last Clock Out,Lunch (min),Paid Hours,Regular Hours,Overtime Hours,Double-Time Hours');
+  for (const d of rep.days) {
+    lines.push([d.date, csvCell(d.sites.join(' + ')), fmtClock(d.firstIn), outLabel(d.lastOut, d.date), d.lunchMin, d.paidH, d.regularH, d.overtimeH, d.doubleTimeH].join(','));
+  }
+  const t = rep.totals;
+  lines.push(['TOTAL', '', '', '', t.lunchMin, t.paidH, t.regularH, t.overtimeH, t.doubleTimeH].join(','));
+  lines.push('');
+  lines.push('Shift Detail');
+  lines.push('Date,Site,Clock In,Clock Out,Lunch (min),Paid Hours');
+  for (const s of rep.shifts) {
+    lines.push([s.date, csvCell(siteName(s.siteId)), fmtClock(s.inTs), outLabel(s.outTs, s.date), s.lunchMin, s.paidH].join(','));
+  }
+  return lines.join('\n');
+}
+function buildEmployeeHoursPdf(rep) {
+  const L = [];
+  const add = (text, font = 'F1', size = 11) => L.push({ text, font, size });
+  add('Employee Hours Report', 'F1', 17);
+  add(`Employee: ${rep.employee.name}`, 'F1', 13);
+  add(`Range: ${usDate(rep.from)} to ${usDate(rep.to)}`);
+  add(`Workweek starts: ${DOW_NAMES[rep.weekStartDow]}`);
+  add('Paid hours = shift - lunch (breaks are paid). Overtime per California Labor Code 510.');
+  add('');
+  if (!rep.days.length) { add('No hours recorded in this range.'); return buildPdf(L); }
+  add('DAILY SUMMARY', 'F1', 12);
+  add(`${'Date'.padEnd(12)}${'Site'.padEnd(20)}${'In'.padEnd(10)}${'Out'.padEnd(10)}${'Lunch'.padEnd(7)}${'Paid'.padEnd(7)}${'Reg'.padEnd(7)}${'OT'.padEnd(7)}DT`, 'F2', 9.5);
+  for (const d of rep.days) {
+    add(`${d.date.padEnd(12)}${d.sites.join(' + ').slice(0, 18).padEnd(20)}${fmtClock(d.firstIn).padEnd(10)}${outLabel(d.lastOut, d.date).padEnd(10)}${String(d.lunchMin).padEnd(7)}${d.paidH.toFixed(2).padEnd(7)}${d.regularH.toFixed(2).padEnd(7)}${d.overtimeH.toFixed(2).padEnd(7)}${d.doubleTimeH.toFixed(2)}`, 'F2', 9.5);
+  }
+  const t = rep.totals;
+  add(`${'TOTAL'.padEnd(12)}${''.padEnd(20)}${''.padEnd(10)}${''.padEnd(10)}${String(t.lunchMin).padEnd(7)}${t.paidH.toFixed(2).padEnd(7)}${t.regularH.toFixed(2).padEnd(7)}${t.overtimeH.toFixed(2).padEnd(7)}${t.doubleTimeH.toFixed(2)}`, 'F2', 9.5);
+  add('');
+  add(`Total paid: ${t.paidH.toFixed(2)} hrs | Regular: ${t.regularH.toFixed(2)} | Overtime: ${t.overtimeH.toFixed(2)} | Double time: ${t.doubleTimeH.toFixed(2)}`, 'F1', 11);
+  add('');
+  add('SHIFT DETAIL', 'F1', 12);
+  add(`${'Date'.padEnd(12)}${'Site'.padEnd(26)}${'In'.padEnd(10)}${'Out'.padEnd(18)}${'Lunch'.padEnd(7)}Paid`, 'F2', 9.5);
+  for (const s of rep.shifts) {
+    add(`${s.date.padEnd(12)}${siteName(s.siteId).slice(0, 24).padEnd(26)}${fmtClock(s.inTs).padEnd(10)}${outLabel(s.outTs, s.date).padEnd(18)}${String(s.lunchMin).padEnd(7)}${s.paidH.toFixed(2)}`, 'F2', 9.5);
+  }
+  return buildPdf(L);
+}
+// Filename stem: the employee's last name when they have one
+// ("Report Rita" -> "Rita"), else their whole name, sanitized.
+function reportFileStem(name) {
+  const parts = String(name || 'employee').trim().split(/\s+/).filter(Boolean);
+  const last = parts.length > 1 ? parts[parts.length - 1] : (parts[0] || 'employee');
+  return last.replace(/[^A-Za-z0-9-]+/g, '-') || 'employee';
 }
 
 // ---------- http plumbing ----------
@@ -2453,19 +2597,61 @@ async function handle(req, res) {
       db.shifts = db.shifts.filter((x) => x.id !== Number(shiftMatch[1]));
       store.save(); return ok(res, { ok: true });
     }
-    // pay period
+    // pay period (the GC Hours / Janitor Hours tabs)
     if (p === '/api/manager/payperiod' && method === 'GET') {
       const weekStartDow = Number.isInteger(db.settings.workweekStart) ? db.settings.workweekStart : 0;
       const report = payPeriodReport(db, url.searchParams.get('start'), url.searchParams.get('end'), TIMEZONE, weekStartDow);
+      // Team scoping: GC and Janitorial are two different companies
+      // in one app, so their hours never share a table, a total, or
+      // an export. Every row carries its team; ?team=gc|janitorial
+      // filters the rows AND recomputes the totals from just those
+      // rows (the CSV below is generated from the filtered report,
+      // so it is scoped too). No ?team= = the whole crew, as before.
+      for (const row of report.employees) {
+        const emp = db.employees.find((e) => e.id === row.employeeId);
+        row.team = emp ? teamOf(emp) : 'gc';
+      }
+      const teamParam = url.searchParams.get('team');
+      if (teamParam === 'gc' || teamParam === 'janitorial') {
+        report.employees = report.employees.filter((e) => e.team === teamParam);
+        const t = { grossH: 0, lunchH: 0, breakH: 0, paidH: 0, regularH: 0, overtimeH: 0, doubleTimeH: 0 };
+        for (const e of report.employees) for (const k of Object.keys(t)) t[k] = round2(t[k] + e[k]);
+        report.totals = t;
+        report.team = teamParam;
+      }
       if (url.searchParams.get('format') === 'csv') {
         const lines = ['Employee,Date,Gross Hours,Lunch Hours,Break Hours,Paid Hours,Regular Hours,Overtime Hours,Double-Time Hours'];
         for (const e of report.employees) for (const d of e.days) lines.push(`"${e.name}",${d.date},${d.grossH},${d.lunchH},${d.breakH},${d.paidH},${d.regularH},${d.overtimeH},${d.doubleTimeH}`);
         for (const e of report.employees) for (const w of e.weeks) lines.push(`"${e.name} WEEK ${w.weekStart} to ${w.weekEnd}",,,,,,${w.regularH},${w.overtimeH},${w.doubleTimeH}`);
         for (const e of report.employees) lines.push(`"${e.name} TOTAL",${report.startDate} to ${report.endDate},${e.grossH},${e.lunchH},${e.breakH},${e.paidH},${e.regularH},${e.overtimeH},${e.doubleTimeH}`);
-        lines.push(`CREW TOTAL,,${report.totals.grossH},${report.totals.lunchH},${report.totals.breakH},${report.totals.paidH},${report.totals.regularH},${report.totals.overtimeH},${report.totals.doubleTimeH}`);
+        lines.push(`${report.team === 'gc' ? 'GC TOTAL' : report.team === 'janitorial' ? 'JANITORIAL TOTAL' : 'CREW TOTAL'},,${report.totals.grossH},${report.totals.lunchH},${report.totals.breakH},${report.totals.paidH},${report.totals.regularH},${report.totals.overtimeH},${report.totals.doubleTimeH}`);
         return send(res, 200, lines.join('\n'), { 'Content-Type': 'text/csv', 'Content-Disposition': `attachment; filename="payperiod-${report.startDate}.csv"` });
       }
       return ok(res, report);
+    }
+    // Individual report: ONE crew member's hours over a CUSTOM date
+    // range, as CSV or PDF (the "Individual report" card on the GC
+    // Hours / Janitor Hours tabs; the endpoint itself is team-agnostic
+    // — each tab's dropdown only ever offers its own team). Same
+    // engine as the sheet above, so the numbers always match it —
+    // including when the range starts mid-workweek.
+    if (p === '/api/manager/reports/employee-hours' && method === 'GET') {
+      const emp = db.employees.find((e) => e.id === Number(url.searchParams.get('employeeId')));
+      if (!emp) return err(res, 404, 'No such employee.');
+      const from = url.searchParams.get('from'), to = url.searchParams.get('to');
+      if (!validDateKey(from) || !validDateKey(to)) return err(res, 400, 'Pick a valid From and To date.');
+      if (from > to) return err(res, 400, 'The From date must be on or before the To date.');
+      const spanDays = Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000) + 1;
+      if (spanDays > 366) return err(res, 400, 'That range is over a year — pick 366 days or fewer.');
+      const format = url.searchParams.get('format');
+      if (format !== 'csv' && format !== 'pdf') return err(res, 400, 'Format must be csv or pdf.');
+      const weekStartDow = Number.isInteger(db.settings.workweekStart) ? db.settings.workweekStart : 0;
+      const rep = employeeHoursReport(emp, from, to, weekStartDow);
+      const fileBase = `${reportFileStem(emp.name)}-hours-${from}-to-${to}`;
+      if (format === 'csv') {
+        return send(res, 200, buildEmployeeHoursCsv(rep), { 'Content-Type': 'text/csv', 'Content-Disposition': `attachment; filename="${fileBase}.csv"` });
+      }
+      return send(res, 200, buildEmployeeHoursPdf(rep), { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${fileBase}.pdf"` });
     }
     if (p === '/api/manager/timesheet' && method === 'GET') {
       const days = Number(url.searchParams.get('days') || 14);
