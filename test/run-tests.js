@@ -2229,6 +2229,126 @@ async function main() {
     }
     check('app.js: Crew rows carry the Show PIN reveal wiring + legacy note', appJsField.includes('data-showpin') && appJsField.includes("/pin')") && appJsField.includes('PIN not viewable (set before this update)'));
 
+    console.log('\n— Single-site customers ADOPT an existing same-name site —');
+    // (a) Create-with-single: an unassigned site with the same name is
+    // LINKED, not duplicated — it keeps its tag + coordinates.
+    r = await req('/api/manager/sites', { method: 'POST', cookie: mc, body: { name: 'Harbor Point', address: '9 Harbor Way', lat: 37.85, lng: -122.27, radiusFt: 400, tagId: 'HARBOR-TAG' } });
+    const harborSite = r.data.site;
+    check('unassigned Harbor Point site created with tag + coords', r.status === 200 && !harborSite.customerId && harborSite.tagId === 'HARBOR-TAG');
+    r = await req('/api/manager/customers', { method: 'POST', cookie: mc, body: { name: 'Harbor Point', siteType: 'single' } });
+    const harborCust = r.data.customer;
+    check('single customer named like the site counts exactly 1 site', r.status === 200 && harborCust.siteCount === 1, JSON.stringify(harborCust));
+    r = await req('/api/manager/sites', { cookie: mc });
+    const harborSites = r.data.sites.filter((s) => s.name === 'Harbor Point');
+    check('adoption: still exactly ONE Harbor Point site — the original, now assigned, tag/coords intact', harborSites.length === 1 && harborSites[0].id === harborSite.id && harborSites[0].customerId === harborCust.id && harborSites[0].tagId === 'HARBOR-TAG' && harborSites[0].lat === 37.85 && harborSites[0].lng === -122.27, JSON.stringify(harborSites));
+    // (b) Switch multi→single with a same-name unassigned site → links.
+    r = await req('/api/manager/sites', { method: 'POST', cookie: mc, body: { name: 'Maple Court', address: '3 Maple St', lat: 37.86, lng: -122.28, radiusFt: 500, tagId: 'MAPLE-TAG' } });
+    const mapleSite = r.data.site;
+    r = await req('/api/manager/customers', { method: 'POST', cookie: mc, body: { name: 'Maple Court', siteType: 'multi' } });
+    const mapleCust = r.data.customer;
+    check('Maple Court starts multi with no sites', r.status === 200 && mapleCust.siteCount === 0);
+    r = await req(`/api/manager/customers/${mapleCust.id}`, { method: 'PUT', cookie: mc, body: { siteType: 'single' } });
+    check('switch to single ADOPTS the same-name site (count 1, no duplicate)', r.status === 200 && r.data.customer.siteCount === 1, JSON.stringify(r.data.customer));
+    r = await req(`/api/manager/customers/${mapleCust.id}/detail`, { cookie: mc });
+    check('adopted-on-switch site is the original Maple Court site', r.data.sites.length === 1 && r.data.sites[0].id === mapleSite.id && r.data.sites[0].tagId === 'MAPLE-TAG' && r.data.sites[0].lat === 37.86, JSON.stringify(r.data.sites));
+    // (c) Manual link: replaces a blank auto-site; unreferenced blank
+    // is DELETED.
+    r = await req('/api/manager/customers', { method: 'POST', cookie: mc, body: { name: 'Fresh Blank Co', siteType: 'single' } });
+    const freshCust = r.data.customer;
+    r = await req(`/api/manager/customers/${freshCust.id}/detail`, { cookie: mc });
+    const freshBlank = r.data.sites[0];
+    check('Fresh Blank Co starts with its blank auto site + unassigned list in detail', !!freshBlank && freshBlank.lat === null && Array.isArray(r.data.unassignedSites), JSON.stringify(r.data.sites));
+    r = await req('/api/manager/sites', { method: 'POST', cookie: mc, body: { name: 'Real Depot', address: '44 Depot Rd', lat: 37.87, lng: -122.29, radiusFt: 500, tagId: 'DEPOT-TAG' } });
+    const realDepot = r.data.site;
+    r = await req(`/api/manager/customers/${freshCust.id}/adopt-site`, { method: 'POST', cookie: mc, body: { siteId: realDepot.id } });
+    check('manual adopt links the real site and reports the blank removed', r.status === 200 && r.data.site.id === realDepot.id && r.data.site.customerId === freshCust.id && r.data.removedBlankSite === true && r.data.deactivatedBlankSite === false, JSON.stringify(r.data));
+    r = await req('/api/manager/sites', { cookie: mc });
+    check('unreferenced blank site is GONE from the site list', !r.data.sites.some((s) => s.id === freshBlank.id));
+    r = await req(`/api/manager/customers/${freshCust.id}/detail`, { cookie: mc });
+    check('customer now has exactly the adopted real site', r.data.sites.length === 1 && r.data.sites[0].id === realDepot.id && r.data.sites[0].lat === 37.87);
+    // (d) Manual link with a REFERENCED blank → blank deactivated, kept.
+    r = await req('/api/manager/customers', { method: 'POST', cookie: mc, body: { name: 'Referenced Blank Co', siteType: 'single' } });
+    const refCust = r.data.customer;
+    r = await req(`/api/manager/customers/${refCust.id}/detail`, { cookie: mc });
+    const refBlank = r.data.sites[0];
+    r = await req('/api/manager/shifts', { method: 'POST', cookie: mc, body: { employeeId: emp.id, siteId: refBlank.id, date: '2027-03-01', start: '08:00', end: '09:00' } });
+    check('a shift referencing the blank site seeds the reference', r.status === 200, JSON.stringify(r.data));
+    r = await req('/api/manager/sites', { method: 'POST', cookie: mc, body: { name: 'Depot Two', address: '45 Depot Rd', lat: 37.88, lng: -122.3, radiusFt: 500 } });
+    const depotTwo = r.data.site;
+    r = await req(`/api/manager/customers/${refCust.id}/adopt-site`, { method: 'POST', cookie: mc, body: { siteId: depotTwo.id } });
+    check('manual adopt with a referenced blank reports deactivation, not removal', r.status === 200 && r.data.deactivatedBlankSite === true && r.data.removedBlankSite === false, JSON.stringify(r.data));
+    r = await req('/api/manager/sites', { cookie: mc });
+    const refBlankAfter = r.data.sites.find((s) => s.id === refBlank.id);
+    check('referenced blank site still exists but is INACTIVE (never auto-removed)', !!refBlankAfter && refBlankAfter.active === false, JSON.stringify(refBlankAfter));
+    // (e) Guards: multi customers and other customers' sites.
+    r = await req('/api/manager/customers', { method: 'POST', cookie: mc, body: { name: 'Guard Multi Co', siteType: 'multi' } });
+    const guardMulti = r.data.customer;
+    r = await req(`/api/manager/customers/${guardMulti.id}/adopt-site`, { method: 'POST', cookie: mc, body: { siteId: depotTwo.id } });
+    check('adopt-site for a MULTI-site customer → 400', r.status === 400, JSON.stringify(r.data).slice(0, 120));
+    r = await req(`/api/manager/customers/${freshCust.id}/adopt-site`, { method: 'POST', cookie: mc, body: { siteId: mapleSite.id } });
+    check('adopt-site with a site owned by another customer → 400', r.status === 400);
+    check('app.js: customer detail carries the Use an existing site instead flow', appJsField.includes('Use an existing site instead') && appJsField.includes('adopt-site') && appJsField.includes('custAdopt'));
+    // (f) THE Oakwood scenario, end-to-end on a fresh seeded server:
+    // the seeded Oakwood Club site (tag + geofence) already exists and
+    // is unassigned; a new single-site customer "Oakwood Club" must
+    // end up with exactly that site — no blank duplicate.
+    {
+      const oakSeed = [{ id: 1, name: 'Oakwood Club', address: '4000 Mount Diablo Blvd, Lafayette, CA 94549', lat: 37.8901, lng: -122.1491, radiusFt: 500, tagId: '53:02:59:4D:74:00:01', active: true, customerId: null }];
+      const { childS, sreq, sCookie, upS } = await seededFieldServer(18749, [], {}, oakSeed);
+      try {
+        check('Oakwood-scenario server started', upS && sCookie.startsWith('mgr='));
+        let sr = await sreq('/api/manager/customers', { method: 'POST', cookie: sCookie, body: { name: 'Oakwood Club', siteType: 'single' } });
+        const oakCust = sr.data.customer;
+        check('Oakwood Club single-site customer created with siteCount 1', sr.status === 200 && oakCust.siteCount === 1, JSON.stringify(oakCust));
+        sr = await sreq('/api/manager/sites', { cookie: sCookie });
+        const oakSites = sr.data.sites.filter((s) => s.name === 'Oakwood Club');
+        check('Oakwood: exactly ONE site exists afterwards — the seeded one, assigned, tag + coords intact', oakSites.length === 1 && oakSites[0].id === 1 && oakSites[0].customerId === oakCust.id && oakSites[0].tagId === '53:02:59:4D:74:00:01' && oakSites[0].lat === 37.8901 && oakSites[0].lng === -122.1491 && oakSites[0].radiusFt === 500, JSON.stringify(oakSites));
+      } finally { childS.kill(); }
+    }
+
+    console.log('\n— Manager session: 30-minute SLIDING inactivity timeout —');
+    {
+      const idleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clockin-idle-'));
+      fs.writeFileSync(path.join(idleDir, 'db.json'), JSON.stringify({
+        nextId: 100, seq: 0, managerPasswordHash: null, employees: [], customers: [], sites: [], punches: [], shifts: [], attempts: [], reports: [], workOrders: [], jobSessions: [], receipts: [], woPhotos: [], drafts: [], history: [], tagTaps: [], settings: {},
+      }));
+      const idleChild = spawn('node', [path.join(__dirname, '..', 'server.js')], {
+        env: { ...process.env, PORT: '18748', DATA_DIR: idleDir, MANAGER_PASSWORD: 'legacy-pass', MGR_IDLE_MS: '1200', APP_TIMEZONE: 'America/Los_Angeles', PUBLIC_BASE_URL: 'http://127.0.0.1:18748', NTFY_BASE_URL: NTFY_BASE, TRANSLATE_BASE_URL: TRANSLATE_BASE },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      idleChild.stderr.on('data', (d) => process.stderr.write('[idle] ' + d));
+      let idleUp = false;
+      for (let i = 0; i < 50 && !idleUp; i++) { try { const rr = await fetch('http://127.0.0.1:18748/api/config'); idleUp = rr.ok; } catch { await new Promise((r) => setTimeout(r, 200)); } }
+      const ireq = async (pathname, opts = {}) => {
+        const headers = { 'Content-Type': 'application/json' };
+        if (opts.cookie) headers.Cookie = opts.cookie;
+        const rr = await fetch('http://127.0.0.1:18748' + pathname, { method: opts.method || 'GET', headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
+        const text = await rr.text(); let data; try { data = JSON.parse(text); } catch { data = text; }
+        return { status: rr.status, data, headers: rr.headers };
+      };
+      const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+      try {
+        check('idle-test server started (1.2s window)', idleUp);
+        let ir = await ireq('/api/manager/login', { method: 'POST', body: { password: 'legacy-pass' } });
+        const idleSetCookie = ir.headers.get('set-cookie') || '';
+        const idleCookie = idleSetCookie.split(';')[0];
+        check('manager login cookie carries a generous Max-Age (7 days)', ir.status === 200 && idleSetCookie.includes('Max-Age=604800'), idleSetCookie);
+        ir = await ireq('/api/manager/employees', { cookie: idleCookie });
+        check('fresh manager session works', ir.status === 200);
+        await nap(700);
+        ir = await ireq('/api/manager/session', { cookie: idleCookie });
+        check('session alive after 0.7s idle (inside the window)', ir.status === 200 && ir.data.authed === true);
+        await nap(700);
+        ir = await ireq('/api/manager/employees', { cookie: idleCookie });
+        check('SLIDING: still valid after ~1.4s total with activity (past one full window)', ir.status === 200, JSON.stringify(ir.data).slice(0, 120));
+        await nap(1700);
+        ir = await ireq('/api/manager/session', { cookie: idleCookie });
+        check('session expired after >window of true inactivity', ir.status === 200 && ir.data.authed === false, JSON.stringify(ir.data));
+        ir = await ireq('/api/manager/employees', { cookie: idleCookie });
+        check('manager API returns 401 after the idle expiry', ir.status === 401);
+      } finally { idleChild.kill(); }
+    }
+
     console.log('\n— Manager report corrections (edit / delete) —');
     // An English report filed by the tech, with a photo.
     r = await req('/api/reports', { method: 'POST', device: techDevice, body: { siteId: oakwood.id, title: 'Typo Titel', body: 'Details with a mistkae.', photos: [JPEG] } });

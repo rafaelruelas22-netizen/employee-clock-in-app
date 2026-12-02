@@ -62,14 +62,26 @@ if (process.env.MANAGER_PASSWORD && !db.managerPasswordHash) {
   store.save();
 }
 
-const managerSessions = new Map(); // token -> expiresAt ms
+// Manager sessions expire after 30 minutes of INACTIVITY (sliding):
+// every authenticated manager request refreshes lastSeen, so normal
+// use — tapping around, the app polling — keeps the manager signed in
+// indefinitely, and only 30 truly idle minutes log him out. There is
+// no absolute lifetime; the cookie carries a generous 7-day Max-Age
+// so the browser never cuts a session off before this server-side
+// rule does (the cookie alone grants nothing past this check).
+// MGR_IDLE_MS exists only so the test suite can shrink the window.
+const MGR_IDLE_MS = Number(process.env.MGR_IDLE_MS) > 0 ? Number(process.env.MGR_IDLE_MS) : 30 * 60000;
+const managerSessions = new Map(); // token -> { lastSeen }
 function managerAuthed(req) {
   const cookie = (req.headers.cookie || '').split(';').map((s) => s.trim())
     .find((s) => s.startsWith('mgr='));
   if (!cookie) return false;
   const tok = cookie.slice(4);
-  const exp = managerSessions.get(tok);
-  if (!exp || exp < Date.now()) { managerSessions.delete(tok); return false; }
+  const sess = managerSessions.get(tok);
+  if (!sess) return false;
+  const now = Date.now();
+  if (now - sess.lastSeen > MGR_IDLE_MS) { managerSessions.delete(tok); return false; }
+  sess.lastSeen = now;
   return true;
 }
 function deviceEmployee(req) {
@@ -490,6 +502,36 @@ function autoSiteForSingleCustomer(c) {
   };
   db.sites.push(s);
   return s;
+}
+// Adoption: before auto-creating a blank site for a single-site
+// customer, look for an EXISTING unassigned site whose name matches
+// the customer's name (trimmed, case-insensitive) — e.g. the seeded
+// Oakwood Club site. If one exists, LINK it (it keeps its tag,
+// geofence, coordinates and history); only a true no-match falls
+// back to the blank auto-create.
+const sameSiteName = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+function findUnassignedSiteByName(name) {
+  if (!String(name || '').trim()) return null;
+  return db.sites.find((s) => !s.customerId && sameSiteName(s.name, name)) || null;
+}
+function ensureSingleCustomerSite(c) {
+  const match = findUnassignedSiteByName(c.name);
+  if (match) { match.customerId = c.id; return { site: match, adopted: true }; }
+  return { site: autoSiteForSingleCustomer(c), adopted: false };
+}
+// A "blank" site is one whose location was never set (lat/lng null) —
+// the shape the auto-create produces. A site with real coordinates is
+// never auto-removed by the adoption flow.
+const siteIsBlank = (s) => s.lat === null || s.lat === undefined || s.lng === null || s.lng === undefined;
+// Does anything anywhere point at this site? Used to decide whether a
+// replaced blank site can be deleted outright or must be deactivated.
+function siteHasReferences(siteId) {
+  return db.punches.some((x) => x.siteId === siteId)
+    || db.shifts.some((x) => x.siteId === siteId)
+    || db.reports.some((x) => x.siteId === siteId)
+    || db.workOrders.some((x) => x.siteId === siteId)
+    || (Array.isArray(db.attempts) && db.attempts.some((x) => x.siteId === siteId))
+    || (Array.isArray(db.tagTaps) && db.tagTaps.some((x) => x.siteId === siteId));
 }
 // Manager-facing customer record WITH rollup counts across its sites.
 function pubCustomer(c) {
@@ -1031,8 +1073,8 @@ async function handle(req, res) {
   if (p === '/api/manager/session') return ok(res, { authed: managerAuthed(req), setupNeeded: !db.managerPasswordHash });
   function startManagerSession(r) {
     const tok = newToken();
-    managerSessions.set(tok, Date.now() + 12 * 3600000);
-    return send(r, 200, { ok: true }, { 'Set-Cookie': `mgr=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=43200` });
+    managerSessions.set(tok, { lastSeen: Date.now() });
+    return send(r, 200, { ok: true }, { 'Set-Cookie': `mgr=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=604800` });
   }
 
   // ----- employee binding (single-use personal link) -----
@@ -1694,10 +1736,16 @@ async function handle(req, res) {
         active: true, createdAt: Date.now(),
       };
       db.customers.push(c);
-      // A single-site customer is born with its one site (location not
-      // set yet — the manager adds coordinates on the site afterwards).
-      if (c.siteType === 'single') autoSiteForSingleCustomer(c);
-      logHistory({ ...mgrActor, entityType: 'customer', entityId: c.id, entityTitle: c.name, action: 'created', changes: { name: { from: null, to: c.name }, siteType: { from: null, to: c.siteType } } });
+      // A single-site customer is born with its one site: an existing
+      // unassigned site with the same name is ADOPTED (linked) when
+      // there is one; otherwise a blank site is auto-created (location
+      // not set yet — the manager adds coordinates afterwards).
+      let adoptedSite = null;
+      if (c.siteType === 'single') {
+        const ensured = ensureSingleCustomerSite(c);
+        if (ensured.adopted) adoptedSite = ensured.site;
+      }
+      logHistory({ ...mgrActor, entityType: 'customer', entityId: c.id, entityTitle: c.name, action: 'created', changes: { name: { from: null, to: c.name }, siteType: { from: null, to: c.siteType }, ...(adoptedSite ? { adoptedSite: { from: null, to: adoptedSite.name } } : {}) } });
       store.save(); return ok(res, { customer: pubCustomer(c) });
     }
     const custDetail = p.match(/^\/api\/manager\/customers\/(\d+)\/detail$/);
@@ -1721,6 +1769,7 @@ async function handle(req, res) {
       return ok(res, {
         customer: pubCustomer(c),
         sites: sites.map(pubSite),
+        unassignedSites: db.sites.filter((s) => !s.customerId).map(pubSite),
         siteDetails,
         reports: reps.map(pubReport),
         workOrders: wos.map((w) => pubWorkOrder(w)),
@@ -1750,12 +1799,14 @@ async function handle(req, res) {
       if (b.notes !== undefined) c.notes = String(b.notes);
       if (b.active !== undefined) c.active = !!b.active;
       // Switching a customer TO single-site while it has no sites at
-      // all auto-creates its one site from the customer info. With
-      // sites already present, the switch only records the type —
-      // nothing is created and nothing is deleted. Switching back to
-      // multi never touches sites either.
+      // all gives it its one site: an existing unassigned site with
+      // the same name is adopted (linked) when there is one, else a
+      // blank site is auto-created from the customer info. With sites
+      // already present, the switch only records the type — nothing
+      // is created and nothing is deleted. Switching back to multi
+      // never touches sites either.
       if (b.siteType === 'single' && !db.sites.some((s) => s.customerId === c.id)) {
-        autoSiteForSingleCustomer(c);
+        ensureSingleCustomerSite(c);
       }
       const changes = {};
       for (const k of Object.keys(before)) {
@@ -1777,6 +1828,31 @@ async function handle(req, res) {
       db.customers = db.customers.filter((x) => x.id !== c.id);
       logHistory({ ...mgrActor, entityType: 'customer', entityId: snap.id, entityTitle: snap.name, action: 'deleted', snapshot: snap });
       store.save(); return ok(res, { ok: true });
+    }
+    // Manual adoption: a single-site customer takes an EXISTING
+    // unassigned site as its one site (instead of a blank auto-created
+    // one). A replaced blank site is deleted when nothing references
+    // it, deactivated when it has history; a site with real
+    // coordinates is never removed or replaced by this flow.
+    const adoptMatch = p.match(/^\/api\/manager\/customers\/(\d+)\/adopt-site$/);
+    if (adoptMatch && method === 'POST') {
+      const c = db.customers.find((x) => x.id === Number(adoptMatch[1]));
+      if (!c) return err(res, 404, 'No such customer.');
+      if (c.siteType !== 'single') return err(res, 400, 'Only a single-site customer can adopt an existing site as its one site.');
+      const site = db.sites.find((x) => x.id === Number(b.siteId));
+      if (!site) return err(res, 404, 'No such site.');
+      if (site.customerId === c.id) return ok(res, { customer: pubCustomer(c), site: pubSite(site), removedBlankSite: false, deactivatedBlankSite: false });
+      if (site.customerId) return err(res, 400, 'That site already belongs to another customer.');
+      const mine = db.sites.filter((s) => s.customerId === c.id);
+      if (mine.some((s) => !siteIsBlank(s))) return err(res, 400, 'This customer already has a site with its location set — a site with real coordinates is never replaced here. Reassign sites from the site page instead.');
+      site.customerId = c.id;
+      let removedBlankSite = false, deactivatedBlankSite = false;
+      for (const blank of mine.filter(siteIsBlank)) {
+        if (siteHasReferences(blank.id)) { blank.active = false; deactivatedBlankSite = true; }
+        else { db.sites = db.sites.filter((x) => x.id !== blank.id); removedBlankSite = true; }
+      }
+      logHistory({ ...mgrActor, entityType: 'customer', entityId: c.id, entityTitle: c.name, action: 'site_adopted', changes: { adoptedSite: { from: null, to: site.name }, ...(removedBlankSite ? { blankSiteRemoved: { from: mine.filter(siteIsBlank).map((s) => s.name).join(', '), to: null } } : {}), ...(deactivatedBlankSite ? { blankSiteDeactivated: { from: 'active', to: 'inactive' } } : {}) } });
+      store.save(); return ok(res, { customer: pubCustomer(c), site: pubSite(site), removedBlankSite, deactivatedBlankSite });
     }
     // sites
     if (p === '/api/manager/sites' && method === 'GET') return ok(res, { sites: db.sites.map(pubSite) });

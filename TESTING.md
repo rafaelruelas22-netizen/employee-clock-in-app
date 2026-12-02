@@ -9,8 +9,31 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**772 checks passed, 0 failed.**
+**798 checks passed, 0 failed.**
 
+- **Single-site adoption of an existing site:** creating a
+  single-site customer whose name matches an unassigned site (or
+  switching multi→single with a same-name unassigned site) **links**
+  that site — no duplicate; tag, coordinates and radius intact.
+  Manual flow (`POST /api/manager/customers/:id/adopt-site`, from the
+  detail's "Use an existing site instead" action): links the chosen
+  unassigned site; the replaced blank auto-site is **deleted** when
+  unreferenced and **deactivated** when a shift references it; a
+  multi-site customer → 400, another customer's site → 400. The
+  Oakwood scenario is proven end-to-end on a fresh seeded server:
+  seeded Oakwood Club site (tag `53:02:…`, 37.8901/−122.1491, 500 ft)
+  + new single-site customer "Oakwood Club" → exactly one Oakwood
+  site afterwards, assigned, tag/coords intact. The no-match case
+  still auto-creates the blank site (covered by the single-site
+  section below).
+- **Manager session sliding inactivity timeout:** sessions now track
+  `lastSeen`; 30 idle minutes (test window shrunk via `MGR_IDLE_MS`
+  on a spawned server) expire the session while activity inside the
+  window keeps it alive past a full window's total span (sliding
+  proof); after expiry `/api/manager/session` reports
+  `authed: false` and manager APIs return 401. The login cookie
+  carries `Max-Age=604800` (7 days) so the browser never cuts a
+  session before the server rule.
 - **Night shifts (PM → AM, ends next day):** a shift whose end is
   earlier than its start is stored `overnight: true` with
   `endDate = date + 1` and correct duration (22:00 → 06:00 = 480 min /

@@ -1353,6 +1353,7 @@ async function drawCustomerDetail(id) {
       <div class="row"><button class="secondary" id="custAddSite">Add a site for this customer</button></div>
       <div id="custSiteForm"></div>
       <p class="muted">The site is added right here, under this customer — or assign an existing site from its site page here, or from Setup.</p>`}
+      <div id="custAdopt"></div>
     </div>
     <div class="card"><h3>History — all sites</h3>
       <p><strong>${d.totals.totalHours} job hours</strong> · <strong>$${d.totals.materialsSubtotal.toFixed(2)} materials</strong> · ${d.totals.workOrderCount} work orders · ${d.totals.reportCount} reports</p>
@@ -1376,7 +1377,7 @@ async function drawCustomerDetail(id) {
       <label>Customer type</label>
       <div class="row"><label style="font-weight:400;color:var(--ink)"><input type="radio" name="ceType" value="multi" ${c.siteType !== 'single' ? 'checked' : ''} style="width:auto"> Multi-site customer</label>
       <label style="font-weight:400;color:var(--ink)"><input type="radio" name="ceType" value="single" ${c.siteType === 'single' ? 'checked' : ''} style="width:auto"> Single-site customer</label></div>
-      <p class="muted">Switching a customer with no sites to Single-site creates its one site automatically from the name and office address above.</p>
+      <p class="muted">Switching a customer with no sites to Single-site gives it one site: an existing unassigned site with the same name is used if there is one, otherwise a site is created automatically from the name and office address above.</p>
       <label>Notes</label><textarea id="ceNotes" rows="2">${esc(c.notes)}</textarea>
       <label class="row"><input type="checkbox" id="ceActive" style="width:auto" ${c.active ? 'checked' : ''}> Active (inactive customers are hidden from pickers but keep their history)</label>
       <div class="row"><button id="ceSave">Save changes</button><button class="danger" id="ceDelete">Delete customer</button></div>
@@ -1409,6 +1410,28 @@ async function drawCustomerDetail(id) {
     };
     $('#csName').focus();
   };
+  // "Use an existing site instead" — for a single-site customer whose
+  // site situation is wrong (no site yet, or only a blank auto-created
+  // one) while unassigned sites exist: pick one and it becomes this
+  // customer's site, keeping its tag, location and history. The
+  // server deletes the replaced blank site when nothing references
+  // it, or deactivates it when it has history.
+  const adoptBox = $('#custAdopt');
+  const blankSituation = d.sites.length === 0 || (d.sites.length === 1 && (d.sites[0].lat === null || d.sites[0].lat === undefined));
+  if (adoptBox && c.siteType === 'single' && blankSituation && (d.unassignedSites || []).length) {
+    adoptBox.innerHTML = `
+      <div style="border-top:1px solid var(--line);margin-top:10px;padding-top:10px"><h4>Use an existing site instead</h4>
+      <p class="muted">This customer can take over a site that already exists — with its NFC tag, location and history — instead of a new blank one.</p>
+      <label>Existing site (not assigned to any customer)</label><select id="adSite">${d.unassignedSites.map((s) => `<option value="${s.id}">${esc(s.name)}${s.address ? ' — ' + esc(s.address) : ''}</option>`).join('')}</select>
+      <div class="row"><button class="secondary" id="adGo">Use this site</button></div> <span class="err" id="adErr"></span></div>`;
+    $('#adGo').onclick = async () => {
+      try {
+        const r = await api('/api/manager/customers/' + id + '/adopt-site', { method: 'POST', body: { siteId: Number($('#adSite').value) } });
+        toast(r.deactivatedBlankSite ? 'Site linked ✓ — the blank site had history, so it was deactivated instead of deleted' : r.removedBlankSite ? 'Site linked ✓ — the blank auto-created site was removed' : 'Site linked ✓', 6000);
+        drawCustomers();
+      } catch (e) { $('#adErr').textContent = e.message; }
+    };
+  }
   $('#ceSave').onclick = async () => {
     try {
       await api('/api/manager/customers/' + id, { method: 'PUT', body: { name: $('#ceName').value, contactName: $('#ceContact').value, phone: $('#cePhone').value, email: $('#ceEmail').value, officeAddress: $('#ceOffice').value, apEmail: $('#ceApEmail').value, siteType: body.querySelector('input[name="ceType"]:checked').value, notes: $('#ceNotes').value, active: $('#ceActive').checked } });

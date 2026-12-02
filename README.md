@@ -453,11 +453,24 @@ done for one client rolls up in one place:
   **Multi-site customer / Single-site customer** selector, and the
   detail shows the type as a badge. Creating a customer as
   **single-site** — or switching an existing customer with **zero
-  sites** to single-site — automatically creates its one site from
-  the customer info: name = customer name, address = office address,
+  sites** to single-site — first looks for an **existing unassigned
+  site whose name matches the customer name** (trimmed,
+  case-insensitive) and **adopts** it: the site is linked to the
+  customer and keeps its NFC tag, geofence, coordinates and history
+  (this is how the seeded **Oakwood Club** site becomes the Oakwood
+  Club customer's site — no duplicate is created). Only when no
+  same-name site exists does it auto-create a blank site from the
+  customer info: name = customer name, address = office address,
   geofence 500 ft, no tag, and **location not set** (latitude /
-  longitude stay null). Switching back to multi, or switching to
-  single when sites already exist, never creates or deletes a site.
+  longitude stay null). The customer detail also offers a manual
+  **Use an existing site instead** action (shown when a single-site
+  customer has no site, or only a blank auto-created one, while
+  unassigned sites exist): picking a site links it, and the replaced
+  blank site is **deleted** when nothing references it or
+  **deactivated** when it has history (punches, shifts, reports, work
+  orders, attempts, tag taps). A site with real coordinates is never
+  auto-removed. Switching back to multi, or switching to single when
+  sites already exist, never creates or deletes a site.
   While a single-site customer has its site, the detail hides the
   add-site form ("Single-site customer — this is their only site").
   A site with no location shows a **Location not set** badge in the
@@ -551,6 +564,14 @@ All tab names have EN + ES labels.
 
 ## Manager password
 
+- **Session timeout:** a manager session lasts until **30 minutes of
+  inactivity** — sliding: every authenticated manager request
+  refreshes the timer, so normal use (tapping around, the app
+  polling) keeps the manager signed in indefinitely, and only 30
+  truly idle minutes log him out. The `mgr=` cookie carries a 7-day
+  Max-Age so the browser never ends a session before the server-side
+  inactivity rule does (the cookie alone grants nothing past that
+  check). Employee (`emp=`) sessions are unchanged (12 hours).
 - **Change it in the app:** Setup → **Manager password** — enter the
   current password and a new one (minimum 8 characters). Changing it
   updates the stored password hash and signs out **every other**
