@@ -311,6 +311,19 @@ The app also runs the maintenance side of the business:
   open orders are flagged **OVERDUE** everywhere they appear. Every
   assigned technician sees the order and can work it; the manager can
   edit, cancel, or reopen it.
+- **Deleting a work order:** the manager can also delete a work order
+  outright from its Details tab (**Delete work order** button). The
+  confirm states exactly what goes — the order with all its time
+  sessions, receipts, and photos — and warns by name if a technician
+  is clocked into the job at that moment (deleting ends their
+  session). The delete removes the order, its job sessions, receipts,
+  gallery photos, reference photos, completion photo (files included),
+  and any employee drafts for it, and writes ONE `work_order_deleted`
+  history entry whose snapshot keeps the whole bundle on paper, so
+  the deletion stays auditable. If a session was running, it is
+  closed at the deletion moment (marked manager-closed) inside that
+  snapshot. Deleted orders disappear from the monitor summary and
+  customer rollups, and their PDF/Excel exports return 404.
 - **Reference photos (from the client):** when a client sends photos of
   the problem, the manager attaches them to the work order — at creation
   (Reference photos step) or later from the work order's Photos tab.
@@ -387,8 +400,13 @@ done for one client rolls up in one place:
   subtotal**. Tapping a site opens a **site detail** view (site info,
   its reports/work orders/totals, and a "move to another customer"
   control; geofence editing stays in Setup). The customer detail also
-  has an **Add site** shortcut that opens Setup's site form with the
-  customer preselected.
+  has an **Add a site for this customer** action that opens a complete
+  add-site form **in place** — the same fields and validation as
+  Setup's Add Site form (name, address, latitude, longitude with the
+  "Use my current location" helper, geofence radius, NFC Tag ID),
+  with the customer shown as a locked label instead of a dropdown.
+  Saving creates the site under this customer and refreshes the
+  detail in place, without leaving the customer profile.
 - **Assigning:** Setup's Add/Edit site forms have a **Customer**
   dropdown (active customers + "No customer"). Deleting a customer is
   blocked while it still has sites (reassign them first);

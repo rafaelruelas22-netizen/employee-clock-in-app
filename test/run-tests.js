@@ -470,6 +470,89 @@ async function main() {
     r = await req(`/api/manager/work-orders/${wo2.id}`, { method: 'PUT', cookie, body: { status: 'open' } });
     check('manager reopens work order', r.status === 200 && r.data.workOrder.status === 'open');
 
+    console.log('\n— Manager deletes a work order —');
+    const photoFileOf = (url) => String(url || '').split('/').pop();
+    const onDisk = (name) => !!name && fs.existsSync(path.join(dataDir, 'photos', name));
+    // A completed order first (covers the completion-photo file on delete).
+    r = await req('/api/manager/work-orders', { method: 'POST', cookie, body: { siteId: oakwood.id, title: 'Delete me when done', assignedEmployeeId: tech.id } });
+    const woDelDone = r.data.workOrder;
+    r = await req(`/api/me/work-orders/${woDelDone.id}/job-in`, { method: 'POST', device: techDevice, body: {} });
+    check('job-in on the soon-to-be-deleted completed order', r.status === 200);
+    r = await req(`/api/me/work-orders/${woDelDone.id}/job-out`, { method: 'POST', device: techDevice, body: {} });
+    check('job-out before completing it', r.status === 200);
+    r = await req(`/api/me/work-orders/${woDelDone.id}/complete`, { method: 'POST', device: techDevice, body: { note: 'Finished — safe to delete.', photo: JPEG } });
+    const donePhotoFile = photoFileOf(r.data.workOrder && r.data.workOrder.completionPhotoUrl);
+    check('order completed with a completion photo on disk', r.status === 200 && onDisk(donePhotoFile), JSON.stringify(r.data.workOrder && r.data.workOrder.completionPhotoUrl));
+    // The main delete target: reference photo + receipt + gallery
+    // photo + draft + a job session RUNNING at delete time.
+    r = await req('/api/manager/work-orders', { method: 'POST', cookie, body: { siteId: oakwood.id, title: 'Delete this whole job', assignedEmployeeId: tech.id, refPhotos: [JPEG] } });
+    const woDel = r.data.workOrder;
+    const delRefFile = photoFileOf(woDel.refPhotos && woDel.refPhotos[0] && woDel.refPhotos[0].photoUrl);
+    check('delete target created with a reference photo on disk', r.status === 200 && onDisk(delRefFile), JSON.stringify(woDel.refPhotos));
+    r = await req(`/api/me/work-orders/${woDel.id}/receipts`, { method: 'POST', device: techDevice, body: { amount: 7.25, vendor: 'Depot', photo: JPEG } });
+    const delRcptFile = photoFileOf(r.data.receipt && r.data.receipt.photoUrl);
+    check('receipt added to the delete target (photo on disk)', r.status === 200 && onDisk(delRcptFile));
+    r = await req(`/api/manager/work-orders/${woDel.id}/photos`, { method: 'POST', cookie, body: { photos: [JPEG], caption: 'Before' } });
+    const delGalleryFile = photoFileOf(r.data.photos && r.data.photos[0] && r.data.photos[0].photoUrl);
+    check('gallery photo added to the delete target (file on disk)', r.status === 200 && onDisk(delGalleryFile));
+    r = await req('/api/me/drafts', { method: 'PUT', device: techDevice, body: { workOrderId: woDel.id, kind: 'completion', fields: { note: 'draft that should vanish' } } });
+    check('completion draft saved on the delete target', r.status === 200);
+    r = await req(`/api/me/work-orders/${woDel.id}/job-in`, { method: 'POST', device: techDevice, body: {} });
+    const delSess = r.data.session;
+    check('job session RUNNING on the delete target', r.status === 200 && !!delSess && delSess.endAt === null, JSON.stringify(r.data));
+    r = await req('/api/me', { device: techDevice });
+    check('/api/me shows the running session before the delete', !!r.data.activeJobSession && r.data.activeJobSession.workOrderId === woDel.id);
+    // A control order that must survive untouched.
+    r = await req('/api/manager/work-orders', { method: 'POST', cookie, body: { siteId: oakwood.id, title: 'Keep this job', assignedEmployeeId: tech.id } });
+    const woKeep = r.data.workOrder;
+    r = await req(`/api/me/work-orders/${woKeep.id}/receipts`, { method: 'POST', device: techDevice, body: { amount: 3.50, vendor: 'Depot', photo: JPEG } });
+    check('control order has its own receipt', r.status === 200);
+    const monDel = await (await fetch(BASE + '/api/monitor/summary', { headers: { 'X-Monitor-Key': mkey } })).json();
+    check('monitor summary lists the delete target + its running session before the delete',
+      monDel.workOrders.inProgress.some((x) => x.id === woDel.id) && monDel.activeJobSessions.some((s) => s.workOrderTitle === 'Delete this whole job'), JSON.stringify(monDel.activeJobSessions));
+    // Auth + unknown-id behavior.
+    r = await req(`/api/manager/work-orders/${woDel.id}`, { method: 'DELETE', device: techDevice });
+    check('employee cannot delete a work order (401)', r.status === 401);
+    r = await req(`/api/manager/work-orders/${woDel.id}`, { method: 'DELETE' });
+    check('work order delete requires manager login (401)', r.status === 401);
+    r = await req('/api/manager/work-orders/999999', { method: 'DELETE', cookie });
+    check('deleting an unknown work order → 404', r.status === 404);
+    // Delete the completed order: its completion photo file goes too.
+    r = await req(`/api/manager/work-orders/${woDelDone.id}`, { method: 'DELETE', cookie });
+    check('manager deletes the completed work order', r.status === 200 && r.data.deleted === woDelDone.id, JSON.stringify(r.data));
+    check('completion photo file removed from disk', !onDisk(donePhotoFile));
+    // The main delete, with a session still running.
+    r = await req(`/api/manager/work-orders/${woDel.id}`, { method: 'DELETE', cookie });
+    check('manager deletes the work order with a running session', r.status === 200 && r.data.deleted === woDel.id, JSON.stringify(r.data));
+    r = await req(`/api/manager/work-orders/${woDel.id}`, { cookie });
+    check('deleted work order is gone (manager detail → 404)', r.status === 404);
+    const delPdf = await fetch(BASE + `/api/manager/work-orders/${woDel.id}/report.pdf`, { headers: { Cookie: cookie } });
+    check('exports for a deleted work order → 404', delPdf.status === 404);
+    r = await req('/api/me', { device: techDevice });
+    check("employee's active job session is cleared after the delete", r.data.activeJobSession === null, JSON.stringify(r.data.activeJobSession));
+    r = await req('/api/me/work-orders', { device: techDevice });
+    check('deleted work order leaves the employee list; the control order stays',
+      !r.data.workOrders.some((w) => w.id === woDel.id) && r.data.workOrders.some((w) => w.id === woKeep.id), JSON.stringify(r.data.workOrders.map((w) => w.id)));
+    check('receipt / gallery / reference photo files removed from disk', !onDisk(delRcptFile) && !onDisk(delGalleryFile) && !onDisk(delRefFile));
+    r = await req(`/api/me/drafts?workOrderId=${woDel.id}`, { device: techDevice });
+    check('drafts for the deleted work order are gone', r.status === 200 && r.data.drafts.length === 0, JSON.stringify(r.data));
+    r = await req(`/api/manager/history?workOrderId=${woDel.id}`, { cookie });
+    const woDelHist = r.data.history.filter((h) => h.action === 'work_order_deleted');
+    check('history has exactly ONE work_order_deleted entry (work_order entity)', woDelHist.length === 1 && woDelHist[0].entityType === 'work_order', JSON.stringify(r.data.history.map((h) => h.action)));
+    const snap = woDelHist.length === 1 ? woDelHist[0].snapshot : null;
+    check('delete snapshot captures the order + its reference photos', !!snap && snap.workOrder.id === woDel.id && Array.isArray(snap.workOrder.refPhotos) && snap.workOrder.refPhotos.length === 1);
+    check('delete snapshot captures the sessions, receipts, and photos', !!snap && snap.sessions.length === 1 && snap.receipts.length === 1 && snap.photos.length === 1, JSON.stringify(snap && { s: snap.sessions.length, r: snap.receipts.length, p: snap.photos.length }));
+    check('running session is closed (managerClosed) inside the snapshot', !!snap && snap.sessions[0].id === delSess.id && !!snap.sessions[0].endAt && snap.sessions[0].managerClosed === true, JSON.stringify(snap && snap.sessions[0]));
+    const monAfter = await (await fetch(BASE + '/api/monitor/summary', { headers: { 'X-Monitor-Key': mkey } })).json();
+    check('monitor summary no longer lists the deleted orders or their sessions',
+      !monAfter.workOrders.open.some((x) => x.id === woDel.id) && !monAfter.workOrders.inProgress.some((x) => x.id === woDel.id)
+      && !monAfter.workOrders.completedLast24h.some((x) => x.id === woDelDone.id)
+      && !monAfter.activeJobSessions.some((s) => s.workOrderTitle === 'Delete this whole job'));
+    r = await req(`/api/manager/work-orders/${woKeep.id}`, { cookie });
+    check('control work order untouched (receipt intact)', r.status === 200 && r.data.workOrder.receipts.length === 1 && r.data.workOrder.materialsSubtotal === 3.5);
+    r = await req(`/api/manager/work-orders/${woDel.id}`, { method: 'DELETE', cookie });
+    check('deleting the same work order twice → 404', r.status === 404);
+
     console.log('\n— Explicit completion ONLY via Mark completed —');
     r = await req('/api/manager/work-orders', { method: 'POST', cookie, body: { siteId: oakwood.id, title: 'Pump repair', assignedEmployeeId: tech.id } });
     const wo3 = r.data.workOrder;
@@ -865,6 +948,21 @@ async function main() {
     check('monitor summary work orders carry customerName', [...monCust.workOrders.open, ...monCust.workOrders.inProgress].some((x) => x.customerName === 'Eclipse Property Management'));
     check('monitor summary unreviewed reports carry customerName', monCust.unreviewedReports.some((x) => x.customerName === 'Eclipse Property Management'));
     check('app.js has the Customers tab + Setup customer dropdowns', appJs.includes("customers: 'Customers'") && appJs.includes('customers: drawCustomers') && appJs.includes('id="nsCust"') && appJs.includes('id="esCust"'));
+    // In-place add-site from inside the customer profile: the exact
+    // call the in-place form makes (customerId fixed to this customer).
+    r = await req('/api/manager/sites', { method: 'POST', cookie, body: { name: '1164 W Tennyson Rd', address: '1164 W Tennyson Rd, Hayward', lat: 37.65, lng: -122.1, radiusFt: 500, tagId: '', customerId: cust.id } });
+    const siteC = r.data.site;
+    check('site created from the customer profile lands under the customer (active)', r.status === 200 && siteC.customerId === cust.id && siteC.customerName === 'Eclipse Property Management' && siteC.active === true, JSON.stringify(siteC));
+    r = await req(`/api/manager/customers/${cust.id}/detail`, { cookie });
+    check('customer detail then lists the new site (3 sites, incl. per-site rows)', r.data.sites.length === 3 && r.data.sites.some((s) => s.id === siteC.id) && (r.data.siteDetails || []).some((x) => x.site.id === siteC.id), JSON.stringify(r.data.sites.map((s) => s.id)));
+    r = await req('/api/manager/customers', { cookie });
+    const custRow3 = r.data.customers.find((c) => c.id === cust.id);
+    check('customer rollup siteCount grows to 3', !!custRow3 && custRow3.siteCount === 3, JSON.stringify(custRow3));
+    check('app.js customer detail has the IN-PLACE add-site form (all Setup fields + location helper + save)',
+      appJs.includes('id="custSiteForm"') && appJs.includes('id="csName"') && appJs.includes('id="csAddr"') && appJs.includes('id="csLat"') && appJs.includes('id="csLng"') && appJs.includes('id="csHere"') && appJs.includes('id="csRad"') && appJs.includes('id="csTag"') && appJs.includes('id="csAdd"') && appJs.includes('id="csErr"'));
+    check('app.js in-place form locks the customer (label, fixed customerId, no dropdown)',
+      appJs.includes('(locked — this site is added under this customer)') && appJs.includes('customerId: id') && !appJs.includes('id="csCust"'));
+    check('app.js add-site no longer navigates away to Setup', !appJs.includes('setupPreselectCustomer = id'));
 
     console.log('\n— Migration: legacy DB without customers —');
     const migDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clockin-mig-'));

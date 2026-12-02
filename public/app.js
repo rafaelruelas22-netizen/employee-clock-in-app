@@ -1312,7 +1312,8 @@ async function drawCustomerDetail(id) {
         <div><strong>${esc(sd.site.name)}</strong><br><span class="muted">${esc(sd.site.address)} · ${sd.workOrderCount} work orders · ${sd.reportCount} reports · ${sd.totalHours} h · $${sd.materialsSubtotal.toFixed(2)} materials</span></div>
         <div class="fix"><button class="small" data-opensite="${sd.site.id}">Open</button></div></div>`).join('') : '<p class="muted">No sites assigned to this customer yet.</p>'}
       <div class="row"><button class="secondary" id="custAddSite">Add a site for this customer</button></div>
-      <p class="muted">Opens Setup's site form with this customer preselected — or assign an existing site from its site page here, or from Setup.</p>
+      <div id="custSiteForm"></div>
+      <p class="muted">The site is added right here, under this customer — or assign an existing site from its site page here, or from Setup.</p>
     </div>
     <div class="card"><h3>History — all sites</h3>
       <p><strong>${d.totals.totalHours} job hours</strong> · <strong>$${d.totals.materialsSubtotal.toFixed(2)} materials</strong> · ${d.totals.workOrderCount} work orders · ${d.totals.reportCount} reports</p>
@@ -1341,7 +1342,27 @@ async function drawCustomerDetail(id) {
   body.querySelectorAll('[data-opensite]').forEach((b) => { b.onclick = () => { custView = { siteId: Number(b.dataset.opensite) }; drawCustomers(); }; });
   body.querySelectorAll('[data-openmwo]').forEach((b) => { b.onclick = () => renderMgrWo(Number(b.dataset.openmwo)); });
   body.querySelectorAll('[data-openreport]').forEach((b) => { b.onclick = () => { mgrTab = 'reports'; renderManager(); }; });
-  $('#custAddSite').onclick = () => { setupPreselectCustomer = id; mgrTab = 'setup'; renderManager(); };
+  $('#custAddSite').onclick = () => {
+    const box = $('#custSiteForm');
+    if (box.innerHTML) { box.innerHTML = ''; return; }
+    box.innerHTML = `
+      <h4>Add a site for ${esc(c.name)}</h4>
+      <label>Name</label><input id="csName"><label>Address</label><input id="csAddr">
+      <div class="row"><div><label>Latitude</label><input id="csLat" inputmode="decimal"></div><div><label>Longitude (negative in California!)</label><input id="csLng" inputmode="decimal"></div></div>
+      <div class="row"><button class="secondary" id="csHere" type="button">Use my current location</button></div>
+      <label>Geofence radius (ft)</label><input id="csRad" type="number" value="500">
+      <label>NFC Tag ID</label><input id="csTag">
+      <label>Customer</label><p style="margin:2px 0"><strong>${esc(c.name)}</strong> <span class="muted">(locked — this site is added under this customer)</span></p>
+      <button id="csAdd">Add site</button> <span class="err" id="csErr"></span>`;
+    $('#csHere').onclick = () => navigator.geolocation.getCurrentPosition((pos) => { $('#csLat').value = pos.coords.latitude.toFixed(6); $('#csLng').value = pos.coords.longitude.toFixed(6); }, (e) => toast('GPS failed: ' + e.message));
+    $('#csAdd').onclick = async () => {
+      try {
+        await api('/api/manager/sites', { method: 'POST', body: { name: $('#csName').value, address: $('#csAddr').value, lat: Number($('#csLat').value), lng: Number($('#csLng').value), radiusFt: Number($('#csRad').value), tagId: $('#csTag').value, customerId: id } });
+        toast('Site added ✓'); drawCustomers();
+      } catch (e) { $('#csErr').textContent = e.message; }
+    };
+    $('#csName').focus();
+  };
   $('#ceSave').onclick = async () => {
     try {
       await api('/api/manager/customers/' + id, { method: 'PUT', body: { name: $('#ceName').value, contactName: $('#ceContact').value, phone: $('#cePhone').value, email: $('#ceEmail').value, notes: $('#ceNotes').value, active: $('#ceActive').checked } });
@@ -1435,7 +1456,10 @@ async function renderMgrWo(id, tab) {
       <div><label>Priority</label><select id="mwPrio">${['low', 'normal', 'high', 'urgent'].map((pr) => `<option ${pr === wo.priority ? 'selected' : ''}>${pr}</option>`).join('')}</select></div></div>
       <label>Status</label><select id="mwStatus">${['open', 'in_progress', 'cancelled'].map((s2) => `<option value="${s2}" ${s2 === wo.status ? 'selected' : ''}>${s2.replace('_', ' ')}</option>`).join('')}${wo.status === 'completed' ? '<option value="completed" selected>completed</option>' : ''}</select>
       <p class="muted">A work order can only be completed by the assigned employee, with the <strong>Mark completed</strong> button on their phone — it cannot be completed here.</p>
-      <button id="mwSave">Save changes</button> <span class="err" id="mwErr"></span>`;
+      <button id="mwSave">Save changes</button> <span class="err" id="mwErr"></span>
+      <h4>Delete this work order</h4>
+      <p class="muted">Deleting removes the order with all its time sessions, receipts, and photos. A copy stays in History.</p>
+      <button class="danger" id="mwDelete">Delete work order</button>`;
   } else if (mgrWo.tab === 'time') {
     html = `
       <h4>Job clock sessions</h4>
@@ -1512,6 +1536,18 @@ async function renderMgrWo(id, tab) {
       await api('/api/manager/work-orders/' + wo.id, { method: 'PUT', body: { title: $('#mwTitle').value, description: $('#mwDesc').value, siteId: Number($('#mwSite').value), assignedEmployeeIds: empIds, dueDate: $('#mwDue').value || null, priority: $('#mwPrio').value, status: $('#mwStatus').value } });
       toast('Work order updated ✓'); renderMgrWo(wo.id, 'details');
     } catch (e) { $('#mwErr').textContent = e.message; }
+  };
+  const delWo = $('#mwDelete');
+  if (delWo) delWo.onclick = async () => {
+    const running = (wo.sessions || []).find((s) => !s.endAt);
+    let msg = `Delete work order "${wo.titleEn}"?\n\nThis deletes the order with all its time sessions, receipts, and photos. A copy stays in History. This cannot be undone.`;
+    if (running) msg += `\n\n⚠ ${running.employeeName} is clocked into this job right now; deleting will end their session.`;
+    if (!confirm(msg)) return;
+    try {
+      await api('/api/manager/work-orders/' + wo.id, { method: 'DELETE' });
+      mgrWo = null; mgrTab = 'workorders'; renderManager();
+      toast('Work order deleted ✓');
+    } catch (e) { toast(e.message, 6000); }
   };
   body.querySelectorAll('[data-closesess]').forEach((b) => { b.onclick = async () => {
     const v = $('#close-' + b.dataset.closesess).value;

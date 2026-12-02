@@ -2010,6 +2010,42 @@ async function handle(req, res) {
       if (changes.title || changes.description) await translateWorkOrder(wo); // content edited → regenerate the cached Spanish
       return ok(res, { workOrder: pubWorkOrder(wo, true) });
     }
+    if (woMgr && method === 'DELETE') {
+      const wo = db.workOrders.find((w) => w.id === Number(woMgr[1]));
+      if (!wo) return err(res, 404, 'No such work order.');
+      const deletedAt = Date.now();
+      // A job session still running on this order is closed at the
+      // deletion moment (manager-closed) INSIDE the snapshot, so the
+      // audit copy shows a finished session and no live session is
+      // left pointing at a deleted work order.
+      const sessions = sessionsFor(wo.id).map((s) => ({ ...s }));
+      for (const s of sessions) {
+        if (!s.endAt) { s.endAt = deletedAt; s.managerClosed = true; }
+      }
+      const receipts = receiptsFor(wo.id).map((r) => ({ ...r }));
+      const photos = woPhotosFor(wo.id).map((p) => ({ ...p }));
+      const snapshot = {
+        workOrder: { ...wo, refPhotos: refPhotosFor(wo).map((rp) => ({ ...rp })) },
+        sessions, receipts, photos,
+      };
+      // Photo files on disk: receipt photos, gallery photos,
+      // reference photos, and the completion photo. A missing file
+      // never fails the delete.
+      const files = new Set();
+      for (const r of receipts) if (r.photoFile) files.add(r.photoFile);
+      for (const p of photos) if (p.photoFile) files.add(p.photoFile);
+      for (const rp of snapshot.workOrder.refPhotos) if (rp.file) files.add(rp.file);
+      if (wo.completionPhotoFile) files.add(wo.completionPhotoFile);
+      for (const f of files) { try { fs.unlinkSync(path.join(store.photosDir, f)); } catch {} }
+      db.workOrders = db.workOrders.filter((w) => w.id !== wo.id);
+      db.jobSessions = db.jobSessions.filter((s) => s.workOrderId !== wo.id);
+      db.receipts = db.receipts.filter((r) => r.workOrderId !== wo.id);
+      db.woPhotos = db.woPhotos.filter((p) => p.workOrderId !== wo.id);
+      db.drafts = db.drafts.filter((d) => d.workOrderId !== wo.id);
+      logHistory({ ...mgrActor, entityType: 'work_order', entityId: wo.id, workOrderId: wo.id, entityTitle: wo.title, action: 'work_order_deleted', snapshot });
+      store.save();
+      return ok(res, { deleted: wo.id });
+    }
     // ----- history / audit log (manager-only, read-only) -----
     if (p === '/api/manager/history' && method === 'GET') {
       let rows = [...db.history].sort((a, b) => b.seq - a.seq);

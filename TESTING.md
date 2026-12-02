@@ -9,7 +9,7 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**629 checks passed, 0 failed.**
+**665 checks passed, 0 failed.**
 
 ## What was verified
 
@@ -273,6 +273,24 @@ server over HTTP the way phones and the manager browser would.
   is verified still `in_progress`; a manager edit attempting
   `status: completed` is rejected with 400 and the status is unchanged.
   Only the employee's completion action completes it.
+- **Manager deletes a work order, 30 checks:** a completed order and
+  an in-progress order (reference photo at creation, an employee
+  receipt, a manager gallery photo, an autosaved completion draft,
+  and a job session **still running**) are deleted via
+  `DELETE /api/manager/work-orders/:id`. Employee device token and
+  no-auth deletes return **401**; an unknown id returns **404**, as
+  does a second delete of the same order and the deleted order's
+  detail and PDF export. After the delete: the employee's
+  `/api/me` shows **no active job session**, the order is gone from
+  the employee's list while a control order (with its receipt) is
+  untouched, the order's drafts return empty, and the receipt,
+  gallery, reference, and completion **photo files are gone from
+  disk**. History holds exactly **one** `work_order_deleted` entry
+  whose snapshot captures the order (with its reference photos), the
+  session, the receipt, and the gallery photo — with the running
+  session **closed at the deletion moment and marked
+  managerClosed** inside the snapshot. The monitor summary lists
+  neither deleted order nor the running session afterwards.
 - **Drafts:** completion, receipt, and report drafts save via
   `PUT /api/me/drafts` and fetch back **intact**; a bad kind is
   rejected and a draft for someone else's work order is 404; saving a
@@ -386,6 +404,16 @@ server over HTTP the way phones and the manager browser would.
   notes. The monitor summary's work orders and unreviewed reports carry
   `customerName`. The served `app.js` is asserted to contain the
   **Customers** tab and the Setup `nsCust`/`esCust` dropdowns.
+  **Add-site from the customer profile (new):** the served `app.js`
+  is asserted to render the **in-place** add-site form inside the
+  customer detail (all of Setup's Add Site fields — name, address,
+  latitude, longitude, the "Use my current location" helper,
+  geofence radius, NFC Tag ID — plus the inline error span), to show
+  the customer as a **locked label** with the create call posting a
+  fixed `customerId` (no customer dropdown in the form), and to
+  contain **no navigation to Setup** for add-site; the API call the
+  form makes is then driven directly and the new site is verified in
+  the customer's detail list and in the rollup (`siteCount` 3).
 - **Migration (new):** a hand-written legacy `db.json` with **no
   `customers` array and no `customerId` on its site** loads through the
   real `Store` and normalizes to `customers: []` and
