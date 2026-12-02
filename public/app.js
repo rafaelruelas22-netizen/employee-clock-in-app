@@ -1327,7 +1327,6 @@ async function drawReports() {
 // the existing manager WO detail, and report rows jump to the Reports
 // tab (the existing reports view).
 let custView = null; // null = customer list | {customerId} | {siteId}
-let setupPreselectCustomer = null; // "Add site" shortcut from a customer
 async function drawCustomers() {
   const body = $('#mgrBody');
   if (custView && custView.siteId) return drawCustSite(custView.siteId);
@@ -1339,7 +1338,7 @@ async function drawCustomers() {
       ${custs.customers.length ? custs.customers.map((c) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
         <div><strong>${esc(c.name)}</strong>${c.active ? '' : ' · <span class="err">inactive</span>'}<br>
         <span class="muted">${c.siteType === 'single' ? 'Single-site customer' : 'Multi-site customer'} · ${c.siteCount} site${c.siteCount === 1 ? '' : 's'} · ${c.openWorkOrders} open work order${c.openWorkOrders === 1 ? '' : 's'} · ${c.unreviewedReports} unreviewed report${c.unreviewedReports === 1 ? '' : 's'}</span></div>
-        <div class="fix"><button class="small" data-opencust="${c.id}">Open</button></div></div>`).join('') : '<p class="muted">No customers yet. Add your first customer below, then assign sites to it (here or in Setup).</p>'}
+        <div class="fix"><button class="small" data-opencust="${c.id}">Open</button></div></div>`).join('') : '<p class="muted">No customers yet. Add your first customer below, then add its sites in Job sites & NFC tags, right below.</p>'}
       ${unassigned.length ? `<div class="row" style="padding:8px 0">
         <div><strong>Unassigned sites</strong><br><span class="muted">${unassigned.length} site${unassigned.length === 1 ? '' : 's'} with no customer: ${unassigned.map((s) => esc(s.name)).join(', ')}</span></div>
         <div class="fix"><button class="small secondary" id="openUnassigned">View</button></div></div>` : ''}
@@ -1356,7 +1355,9 @@ async function drawCustomers() {
       <p class="muted">A single-site customer's one site is created automatically from the customer name and office address — set its map location on the site afterwards.</p>
       <label>Notes</label><textarea id="cuNotes" rows="2"></textarea>
       <button id="cuAdd">Add customer</button> <span class="err" id="cuErr"></span>
-    </div>`;
+    </div>
+    ${jobSitesCardHtml(sts, custs)}`;
+  bindJobSitesCard(body, sts, custs, () => drawCustomers());
   body.querySelectorAll('[data-opencust]').forEach((b) => { b.onclick = () => { custView = { customerId: Number(b.dataset.opencust) }; drawCustomers(); }; });
   const unBtn = $('#openUnassigned');
   if (unBtn) unBtn.onclick = () => {
@@ -1391,7 +1392,7 @@ async function drawCustomerDetail(id) {
       ${c.siteType === 'single' && d.sites.some((s) => s.active) ? '<p class="muted">Single-site customer — this is their only site.</p>' : `
       <div class="row"><button class="secondary" id="custAddSite">Add a site for this customer</button></div>
       <div id="custSiteForm"></div>
-      <p class="muted">The site is added right here, under this customer — or assign an existing site from its site page here, or from Setup.</p>`}
+      <p class="muted">The site is added right here, under this customer — or assign an existing site from its site page here.</p>`}
       <div id="custAdopt"></div>
     </div>
     <div class="card"><h3>History — all sites</h3>
@@ -1504,7 +1505,7 @@ async function drawCustSite(siteId) {
       <span class="muted">Geofence: ${site.radiusFt} ft${site.lat == null ? '' : ` around ${site.lat}, ${site.lng}`}${locBadge(site)} · Tag ID: ${esc(site.tagId || '(none)')}${site.active ? '' : ' · <span class="err">inactive</span>'}</span></p>
       <label>Move to another customer</label><select id="siteCustSel">${custOpts}</select>
       <button id="siteCustSave">Save customer</button> <span class="err" id="siteCustErr"></span>
-      <p class="muted">Geofence center, radius and tag are edited in Setup → Job sites.</p>
+      <p class="muted">Geofence center, radius and tag are edited in Customers → Job sites & NFC tags (below the customer list).</p>
     </div>
     <div class="card"><h3>History at this site</h3>
       <p><strong>${Math.round(totalHours * 100) / 100} job hours</strong> · <strong>$${totalMat.toFixed(2)} materials</strong></p>
@@ -1529,6 +1530,54 @@ async function drawCustSite(siteId) {
       toast('Site customer updated ✓'); drawCustomers();
     } catch (e) { $('#siteCustErr').textContent = e.message; }
   };
+}
+
+// ----- job sites & NFC tags (all site management lives in the
+// Customers tab, below the customer list — moved out of Setup) -----
+function siteCustOpts(custs, sel) {
+  return `<option value="" ${!sel ? 'selected' : ''}>No customer</option>` + custs.customers.map((c) => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}${c.active ? '' : ' (inactive)'}</option>`).join('');
+}
+
+function jobSitesCardHtml(sts, custs) {
+  const base = CONFIG.publicBaseUrl || location.origin;
+  return `
+    <div class="card"><h3>Job sites & NFC tags</h3>
+      <p class="muted">How the tags work: entering a Tag ID here does <strong>not</strong> program the tag.
+      Tap <strong>Copy site link</strong>, then in the free NFC Tools app: Write → Add a record → URL/URI → paste → Write → hold the tag to your phone.
+      After that one write, tapping the tag opens this app set to that site.</p>
+      ${sts.sites.map((s) => `<div class="card"><strong>${esc(s.name)}</strong> — ${esc(s.address)}<br>
+        <span class="muted">Tag ID: ${esc(s.tagId || '(none)')} · Fence: ${s.radiusFt} ft${s.lat == null ? '' : ` around ${s.lat}, ${s.lng}`}${locBadge(s)}${s.customerName ? ' · Customer: ' + esc(s.customerName) : ' · No customer'} ${s.active ? '' : '· <span class="err">inactive</span>'}</span><br>
+        <span class="muted">${base}/?tag=${encodeURIComponent(s.tagId || '')}</span>
+        <div class="row"><button class="small" data-copysite="${s.id}" data-link="${base}/?tag=${encodeURIComponent(s.tagId || '')}" ${s.tagId ? '' : 'disabled'}>Copy site link</button>
+        <button class="small secondary" data-editsite="${s.id}">Edit site</button></div>
+        <div id="siteedit-${s.id}"></div></div>`).join('')}
+      <h4>Add a site</h4>
+      <label>Name</label><input id="nsName"><label>Address</label><input id="nsAddr">
+      <div class="row"><div><label>Latitude</label><input id="nsLat" inputmode="decimal"></div><div><label>Longitude (negative in California!)</label><input id="nsLng" inputmode="decimal"></div></div>
+      <div class="row"><button class="secondary" id="nsHere" type="button">Use my current location</button></div>
+      <label>Geofence radius (ft)</label><input id="nsRad" type="number" value="500">
+      <label>NFC Tag ID</label><input id="nsTag">
+      <label>Customer</label><select id="nsCust">${siteCustOpts(custs, null)}</select>
+      <button id="nsAdd">Add site</button></div>`;
+}
+
+function bindJobSitesCard(body, sts, custs, redraw) {
+  $('#nsHere').onclick = () => navigator.geolocation.getCurrentPosition((pos) => { $('#nsLat').value = pos.coords.latitude.toFixed(6); $('#nsLng').value = pos.coords.longitude.toFixed(6); }, (e) => toast('GPS failed: ' + e.message));
+  $('#nsAdd').onclick = async () => { try { await api('/api/manager/sites', { method: 'POST', body: { name: $('#nsName').value, address: $('#nsAddr').value, lat: Number($('#nsLat').value), lng: Number($('#nsLng').value), radiusFt: Number($('#nsRad').value), tagId: $('#nsTag').value, customerId: $('#nsCust').value ? Number($('#nsCust').value) : null } }); redraw(); } catch (e) { toast(e.message, 6000); } };
+  body.querySelectorAll('[data-copysite]').forEach((b) => { b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.link); toast('Site link copied ✓'); } catch { toast('Copy blocked — the link is shown above; copy it by hand.', 6000); } }; });
+  body.querySelectorAll('[data-editsite]').forEach((b) => { b.onclick = () => {
+    const s = sts.sites.find((x) => x.id === Number(b.dataset.editsite));
+    const box = $('#siteedit-' + s.id);
+    box.innerHTML = `<label>Name</label><input id="esName" value="${esc(s.name)}">
+      <label>Address</label><input id="esAddr" value="${esc(s.address)}">
+      <div class="row"><div><label>Latitude</label><input id="esLat" value="${s.lat ?? ''}"></div><div><label>Longitude (negative in CA)</label><input id="esLng" value="${s.lng ?? ''}"></div></div>
+      <label>Radius (ft)</label><input id="esRad" type="number" value="${s.radiusFt}">
+      <label>Tag ID</label><input id="esTag" value="${esc(s.tagId)}">
+      <label>Customer</label><select id="esCust">${siteCustOpts(custs, s.customerId)}</select>
+      <label class="row"><input type="checkbox" id="esActive" style="width:auto" ${s.active ? 'checked' : ''}> Active</label>
+      <button id="esSave">Save site</button>`;
+    $('#esSave').onclick = async () => { await api('/api/manager/sites/' + s.id, { method: 'PUT', body: { name: $('#esName').value, address: $('#esAddr').value, lat: Number($('#esLat').value), lng: Number($('#esLng').value), radiusFt: Number($('#esRad').value), tagId: $('#esTag').value, active: $('#esActive').checked, customerId: $('#esCust').value ? Number($('#esCust').value) : null } }); toast('Site updated ✓'); redraw(); };
+  }; });
 }
 
 // ---------------- manager: work order detail ----------------
@@ -2057,28 +2106,8 @@ async function drawTeam() {
 
 async function drawSetup() {
   const body = $('#mgrBody');
-  const [sts, cfg, custs, mset, fprof] = await Promise.all([api('/api/manager/sites'), api('/api/config'), api('/api/manager/customers'), api('/api/manager/settings'), api('/api/manager/field-profile')]);
-  const base = cfg.publicBaseUrl || location.origin;
-  const custOpts = (sel) => `<option value="" ${!sel ? 'selected' : ''}>No customer</option>` + custs.customers.map((c) => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}${c.active ? '' : ' (inactive)'}</option>`).join('');
+  const [mset, fprof] = await Promise.all([api('/api/manager/settings'), api('/api/manager/field-profile')]);
   body.innerHTML = `
-    <div class="card"><h3>Job sites & NFC tags</h3>
-      <p class="muted">How the tags work: entering a Tag ID here does <strong>not</strong> program the tag.
-      Tap <strong>Copy site link</strong>, then in the free NFC Tools app: Write → Add a record → URL/URI → paste → Write → hold the tag to your phone.
-      After that one write, tapping the tag opens this app set to that site.</p>
-      ${sts.sites.map((s) => `<div class="card"><strong>${esc(s.name)}</strong> — ${esc(s.address)}<br>
-        <span class="muted">Tag ID: ${esc(s.tagId || '(none)')} · Fence: ${s.radiusFt} ft${s.lat == null ? '' : ` around ${s.lat}, ${s.lng}`}${locBadge(s)}${s.customerName ? ' · Customer: ' + esc(s.customerName) : ' · No customer'} ${s.active ? '' : '· <span class="err">inactive</span>'}</span><br>
-        <span class="muted">${base}/?tag=${encodeURIComponent(s.tagId || '')}</span>
-        <div class="row"><button class="small" data-copysite="${s.id}" data-link="${base}/?tag=${encodeURIComponent(s.tagId || '')}" ${s.tagId ? '' : 'disabled'}>Copy site link</button>
-        <button class="small secondary" data-editsite="${s.id}">Edit site</button></div>
-        <div id="siteedit-${s.id}"></div></div>`).join('')}
-      <h4>Add a site</h4>
-      <label>Name</label><input id="nsName"><label>Address</label><input id="nsAddr">
-      <div class="row"><div><label>Latitude</label><input id="nsLat" inputmode="decimal"></div><div><label>Longitude (negative in California!)</label><input id="nsLng" inputmode="decimal"></div></div>
-      <div class="row"><button class="secondary" id="nsHere" type="button">Use my current location</button></div>
-      <label>Geofence radius (ft)</label><input id="nsRad" type="number" value="500">
-      <label>NFC Tag ID</label><input id="nsTag">
-      <label>Customer</label><select id="nsCust">${custOpts(setupPreselectCustomer)}</select>
-      <button id="nsAdd">Add site</button></div>
     <div class="card"><h3>Field work profile</h3>
       ${fieldProfileCardHtml(fprof)}
     </div>
@@ -2095,7 +2124,6 @@ async function drawSetup() {
       <button id="wwSave">Save workweek start</button>
       <p class="muted">California overtime is figured by workweek: over 40 regular hours in a workweek is overtime, and working all 7 days of a workweek makes the 7th day overtime/double time. Reports are calculated from the punches, so changing this recalculates every pay period right away.</p>
     </div>`;
-  if (setupPreselectCustomer) setupPreselectCustomer = null; // consumed by the Add-site form above
   bindFieldProfileForm(fprof, () => drawSetup());
   $('#cpSave').onclick = async () => {
     const errEl = $('#cpErr');
@@ -2108,22 +2136,6 @@ async function drawSetup() {
     } catch (e) { errEl.textContent = e.message; }
   };
   $('#wwSave').onclick = async () => { try { await api('/api/manager/settings', { method: 'PUT', body: { workweekStart: Number($('#wwStart').value) } }); toast('Workweek start saved ✓ — pay periods recalculated'); } catch (e) { toast(e.message, 6000); } };
-  $('#nsHere').onclick = () => navigator.geolocation.getCurrentPosition((pos) => { $('#nsLat').value = pos.coords.latitude.toFixed(6); $('#nsLng').value = pos.coords.longitude.toFixed(6); }, (e) => toast('GPS failed: ' + e.message));
-  $('#nsAdd').onclick = async () => { try { await api('/api/manager/sites', { method: 'POST', body: { name: $('#nsName').value, address: $('#nsAddr').value, lat: Number($('#nsLat').value), lng: Number($('#nsLng').value), radiusFt: Number($('#nsRad').value), tagId: $('#nsTag').value, customerId: $('#nsCust').value ? Number($('#nsCust').value) : null } }); drawSetup(); } catch (e) { toast(e.message, 6000); } };
-  body.querySelectorAll('[data-copysite]').forEach((b) => { b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.link); toast('Site link copied ✓'); } catch { toast('Copy blocked — the link is shown above; copy it by hand.', 6000); } }; });
-  body.querySelectorAll('[data-editsite]').forEach((b) => { b.onclick = () => {
-    const s = sts.sites.find((x) => x.id === Number(b.dataset.editsite));
-    const box = $('#siteedit-' + s.id);
-    box.innerHTML = `<label>Name</label><input id="esName" value="${esc(s.name)}">
-      <label>Address</label><input id="esAddr" value="${esc(s.address)}">
-      <div class="row"><div><label>Latitude</label><input id="esLat" value="${s.lat ?? ''}"></div><div><label>Longitude (negative in CA)</label><input id="esLng" value="${s.lng ?? ''}"></div></div>
-      <label>Radius (ft)</label><input id="esRad" type="number" value="${s.radiusFt}">
-      <label>Tag ID</label><input id="esTag" value="${esc(s.tagId)}">
-      <label>Customer</label><select id="esCust">${custOpts(s.customerId)}</select>
-      <label class="row"><input type="checkbox" id="esActive" style="width:auto" ${s.active ? 'checked' : ''}> Active</label>
-      <button id="esSave">Save site</button>`;
-    $('#esSave').onclick = async () => { await api('/api/manager/sites/' + s.id, { method: 'PUT', body: { name: $('#esName').value, address: $('#esAddr').value, lat: Number($('#esLat').value), lng: Number($('#esLng').value), radiusFt: Number($('#esRad').value), tagId: $('#esTag').value, active: $('#esActive').checked, customerId: $('#esCust').value ? Number($('#esCust').value) : null } }); toast('Site updated ✓'); drawSetup(); };
-  }; });
 }
 
 boot().catch((e) => { app.innerHTML = '<div class="card"><p class="err">' + esc(e.message) + '</p></div>'; });

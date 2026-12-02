@@ -1009,8 +1009,15 @@ async function main() {
     check('Team tab contains the whole Crew section (list, add form, edit, Show PIN, personal links, Active toggle)', teamSrc.length > 0 && teamSrc.includes('<h3>Crew</h3>') && teamSrc.includes('id="neName"') && teamSrc.includes('id="neAdd"') && teamSrc.includes('id="neTeam"') && teamSrc.includes('data-showpin') && teamSrc.includes('data-editemp') && teamSrc.includes('data-link=') && teamSrc.includes('id="eeActive"') && teamSrc.includes('id="eeTeam"'));
     const setupSrc = appJs.slice(appJs.indexOf('async function drawSetup()'));
     check('Setup tab no longer contains ANY crew controls', setupSrc.length > 0 && !setupSrc.includes('<h3>Crew</h3>') && !setupSrc.includes('id="neName"') && !setupSrc.includes('id="neAdd"') && !setupSrc.includes('data-showpin') && !setupSrc.includes('data-editemp') && !setupSrc.includes('id="eeActive"') && !setupSrc.includes('Add employee'));
-    check('Setup tab keeps its other cards (sites, field profile, password, workweek)', setupSrc.includes('Job sites & NFC tags') && setupSrc.includes('Field work profile') && setupSrc.includes('Manager password') && setupSrc.includes('Payroll — workweek'));
+    check('Setup tab keeps its other cards (field profile, password, workweek)', setupSrc.includes('Field work profile') && setupSrc.includes('Manager password') && setupSrc.includes('Payroll — workweek'));
     check('app.js: no "Setup → Crew" references remain (crew lives in the Team tab)', !appJs.includes('Setup → Crew') && appJs.includes('change its team in the Team tab'));
+
+    console.log('\n— Manager Customers tab: all site management moved out of Setup (served frontend) —');
+    const custTabSrc = appJs.slice(appJs.indexOf('async function drawCustomers()'), appJs.indexOf('// ---------------- manager: work order detail'));
+    check('Customers tab contains the whole Job sites & NFC tags card (list, add form with customer dropdown, edit wiring, copy link)', custTabSrc.length > 0 && custTabSrc.includes('Job sites & NFC tags') && custTabSrc.includes('jobSitesCardHtml') && custTabSrc.includes('bindJobSitesCard') && custTabSrc.includes('id="nsName"') && custTabSrc.includes('id="nsAddr"') && custTabSrc.includes('id="nsLat"') && custTabSrc.includes('id="nsLng"') && custTabSrc.includes('id="nsHere"') && custTabSrc.includes('id="nsRad"') && custTabSrc.includes('id="nsTag"') && custTabSrc.includes('id="nsCust"') && custTabSrc.includes('id="nsAdd"') && custTabSrc.includes('data-editsite') && custTabSrc.includes('data-copysite') && custTabSrc.includes('Copy site link') && custTabSrc.includes('id="esCust"') && custTabSrc.includes('id="esSave"'));
+    check('Customers list view renders the sites card below the customer list', appJs.includes('${jobSitesCardHtml(sts, custs)}') && appJs.includes("bindJobSitesCard(body, sts, custs, () => drawCustomers())"));
+    check('Setup tab no longer contains ANY site-management controls', setupSrc.length > 0 && !setupSrc.includes('Job sites & NFC tags') && !setupSrc.includes('id="nsName"') && !setupSrc.includes('id="nsAdd"') && !setupSrc.includes('id="nsCust"') && !setupSrc.includes('data-editsite') && !setupSrc.includes('data-copysite') && !setupSrc.includes('Copy site link') && !setupSrc.includes('Add a site'));
+    check('app.js: no stale references to managing sites in Setup remain', !appJs.includes('Setup → Job sites') && !appJs.includes('here or in Setup') && !appJs.includes('or from Setup') && appJs.includes('Customers → Job sites & NFC tags'));
 
     console.log('\n— Employee PIN login —');
     r = await req('/api/employees');
@@ -1164,7 +1171,7 @@ async function main() {
     const monCust = await (await fetch(BASE + '/api/monitor/summary', { headers: { 'X-Monitor-Key': mkey } })).json();
     check('monitor summary work orders carry customerName', [...monCust.workOrders.open, ...monCust.workOrders.inProgress].some((x) => x.customerName === 'Eclipse Property Management'));
     check('monitor summary unreviewed reports carry customerName', monCust.unreviewedReports.some((x) => x.customerName === 'Eclipse Property Management'));
-    check('app.js has the Customers tab + Setup customer dropdowns', appJs.includes("customers: 'Customers'") && appJs.includes('customers: drawCustomers') && appJs.includes('id="nsCust"') && appJs.includes('id="esCust"'));
+    check('app.js has the Customers tab + site-form customer dropdowns (now in the Customers tab)', appJs.includes("customers: 'Customers'") && appJs.includes('customers: drawCustomers') && appJs.includes('id="nsCust"') && appJs.includes('id="esCust"'));
     // In-place add-site from inside the customer profile: the exact
     // call the in-place form makes (customerId fixed to this customer).
     r = await req('/api/manager/sites', { method: 'POST', cookie, body: { name: '1164 W Tennyson Rd', address: '1164 W Tennyson Rd, Hayward', lat: 37.65, lng: -122.1, radiusFt: 500, tagId: '', customerId: cust.id } });

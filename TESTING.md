@@ -9,8 +9,26 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**835 checks passed, 0 failed.**
+**839 checks passed, 0 failed.**
 
+- **Site management moved: Setup → Customers tab (2026-12-02):** the
+  entire **Job sites & NFC tags** card (site list, Add Site with the
+  Customer dropdown, Edit site, Copy site link — same endpoints and
+  behavior) was relocated out of Setup into the **Customers** tab,
+  rendered below the customer list via a shared
+  `jobSitesCardHtml`/`bindJobSitesCard` pair; Setup now keeps only
+  Field work profile, Manager password and Payroll — workweek.
+  Served-frontend checks: the Customers-tab source contains the whole
+  card (all `ns*` add-form ids, `data-editsite`, `data-copysite`,
+  edit-form `esCust`/`esSave`) and the list view renders + binds it;
+  the Setup source contains NO site-management controls (no card
+  heading, add form, edit or copy-link wiring) while keeping its
+  three remaining cards; no stale references to managing sites in
+  Setup remain ("Setup → Job sites", "or from Setup" gone; the site
+  detail now points to "Customers → Job sites & NFC tags"). The
+  earlier "Setup tab keeps its other cards" check was updated to the
+  three remaining cards. API tests untouched — pure relocation, same
+  pattern as the Crew → Team tab move.
 - **On Site live "time on shift":** the manager board payload
   (`GET /api/manager/board`) now carries `shiftStart` per on-site
   employee — the current shift's clock-in instant, taken from the

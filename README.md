@@ -32,14 +32,15 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
    No employee ever types their name. **Set a PIN** for each employee too:
    with a PIN they can also log in from any phone via the **Employee** tab
    (see "Employee PIN login" below).
-2. **Setup → Job sites:** Oakwood Club is already seeded (4000 Mount Diablo
+2. **Customers → Job sites & NFC tags** (below the customer list): Oakwood Club is already seeded (4000 Mount Diablo
    Blvd, Lafayette — lat 37.8901, **lng −122.1491**, 500 ft fence, Tag ID
    `53:02:59:4D:74:00:01`). Add more sites as needed; use **Use my current
    location** while standing on site to set the geofence center. ⚠️
    California longitudes are **negative** — a positive longitude puts the
    fence on the wrong side of the world and every punch gets refused.
 3. **Program each NFC tag (one-time, physical):** entering a Tag ID in
-   Setup does **not** write the tag. In Setup, tap **Copy site link** for
+   the app does **not** write the tag. In Customers → Job sites & NFC
+   tags, tap **Copy site link** for
    the site, then in the free **NFC Tools** app: **Write → Add a record →
    URL/URI → paste the link → Write →** hold the blank NTAG213/216 tag to
    the phone (top edge on iPhone, middle of the back on most Androids).
@@ -154,7 +155,9 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   (field-work modes — see "Field work" below), and **Setup**. The board also has the
   full punch-correction toolkit (next bullet). Employee editing
   (add/edit, PINs, team assignment, activate/deactivate, personal
-  links) lives in the **Team** tab; site editing lives in **Setup**; the two **schedule tabs** — **GC Schedule** and
+  links) lives in the **Team** tab; all site management (the **Job
+  sites & NFC tags** card: site list, add/edit site, Copy site link)
+  lives in the **Customers** tab, below the customer list; the two **schedule tabs** — **GC Schedule** and
   **Janitor Schedule**, one per team — each show a Mon–Sun **roster
   grid** for that team only: rows are the team's active employees,
   columns the days of the week. Every shift is a big tappable chip —
@@ -492,10 +495,10 @@ done for one client rolls up in one place:
   While a single-site customer has its site, the detail hides the
   add-site form ("Single-site customer — this is their only site").
   A site with no location shows a **Location not set** badge in the
-  Customers and Setup site lists, refuses punches with a plain
+  Customers site lists, refuses punches with a plain
   "This site's location isn't set up yet — ask your manager." error,
   and starts working as soon as the manager sets its coordinates
-  (Setup → Job sites → Edit site, or the site page here).
+  (Customers → Job sites & NFC tags → Edit site, or the site page here).
 - **Unassigned sites:** existing databases migrate automatically and
   non-destructively — every site loads with `customerId: null` and
   appears under **Unassigned sites** in the Customers tab until the
@@ -507,16 +510,21 @@ done for one client rolls up in one place:
   orders, field reports, **total job hours** and **materials
   subtotal**. Tapping a site opens a **site detail** view (site info,
   its reports/work orders/totals, and a "move to another customer"
-  control; geofence editing stays in Setup). The customer detail also
+  control; geofence editing stays in the Job sites & NFC tags card
+  below the customer list). Below the customer list, the Customers
+  tab also carries the complete **Job sites & NFC tags** card — the
+  full site list, Add Site (with a Customer dropdown), Edit site and
+  Copy site link — moved out of Setup, which now keeps only the Field
+  work profile, Manager password and Payroll — workweek cards. The customer detail also
   has an **Add a site for this customer** action that opens a complete
   add-site form **in place** — the same fields and validation as
-  Setup's Add Site form (name, address, latitude, longitude with the
+  the Add Site form in Job sites & NFC tags (name, address, latitude, longitude with the
   "Use my current location" helper, geofence radius, NFC Tag ID),
   with the customer shown as a locked label instead of a dropdown.
   Saving creates the site under this customer and refreshes the
   detail in place, without leaving the customer profile.
-- **Assigning:** Setup's Add/Edit site forms have a **Customer**
-  dropdown (active customers + "No customer"). Deleting a customer is
+- **Assigning:** the Add/Edit site forms in Job sites & NFC tags have
+  a **Customer** dropdown (active customers + "No customer"). Deleting a customer is
   blocked while it still has sites (reassign them first);
   **deactivating** hides it from pickers but keeps its history.
 - Customer create/edit/delete and site customer changes are written to
@@ -752,7 +760,8 @@ variables, and give it a **persistent disk** for the data folder.
    (`db.json`) and **all punch photos** (`photos/`) live there. Without a
    persistent disk, a redeploy/restart wipes employees, punches, and
    photos.
-4. Deploy, open the public URL, log in as manager, and re-check Setup
+4. Deploy, open the public URL, log in as manager, and re-check
+   Customers → Job sites & NFC tags
    (the seeded Oakwood Club site carries over only on a fresh database —
    on first deploy the seed is created automatically; your Muse-app data
    does **not** transfer automatically).
