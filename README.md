@@ -384,10 +384,30 @@ Sites can belong to a **customer** (a client company), so all the work
 done for one client rolls up in one place:
 
 - **Model:** a `customers` array in the store — name, contact name,
-  phone, email, notes, active flag — and a nullable `customerId` on
-  each site. Customer contact details are **manager-only**: employee
-  payloads include just the customer **name** next to the site name
-  (e.g. "Eclipse — 900 Market St") for display.
+  phone, email, **office address**, **AP email** (accounts payable,
+  for invoicing), a **site type** (`multi` / `single`, see below),
+  notes, active flag — and a nullable `customerId` on each site.
+  Customer contact details (office address and AP email included) are
+  **manager-only**: employee payloads include just the customer
+  **name** next to the site name (e.g. "Eclipse — 900 Market St") for
+  display. Existing customers migrate with empty office address / AP
+  email and type `multi`.
+- **Single-site customers:** the Add/Edit customer forms offer a
+  **Multi-site customer / Single-site customer** selector, and the
+  detail shows the type as a badge. Creating a customer as
+  **single-site** — or switching an existing customer with **zero
+  sites** to single-site — automatically creates its one site from
+  the customer info: name = customer name, address = office address,
+  geofence 500 ft, no tag, and **location not set** (latitude /
+  longitude stay null). Switching back to multi, or switching to
+  single when sites already exist, never creates or deletes a site.
+  While a single-site customer has its site, the detail hides the
+  add-site form ("Single-site customer — this is their only site").
+  A site with no location shows a **Location not set** badge in the
+  Customers and Setup site lists, refuses punches with a plain
+  "This site's location isn't set up yet — ask your manager." error,
+  and starts working as soon as the manager sets its coordinates
+  (Setup → Job sites → Edit site, or the site page here).
 - **Unassigned sites:** existing databases migrate automatically and
   non-destructively — every site loads with `customerId: null` and
   appears under **Unassigned sites** in the Customers tab until the

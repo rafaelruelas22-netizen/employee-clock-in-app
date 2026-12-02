@@ -423,13 +423,32 @@ function validCustomerId(v) {
   if (!c || !c.active) return { error: 'That customer does not exist (or is inactive).' };
   return { value: c.id };
 }
+// Loose email shape check for the AP (accounts payable) email: only
+// applied when a value is actually provided.
+const looksLikeEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v || '').trim());
+// A single-site customer gets its ONE site auto-created from the
+// customer info: name + office address carry over, the geofence starts
+// at the standard 500 ft, and lat/lng stay NULL (location not set yet)
+// until the manager sets the coordinates on the site. This is the only
+// path allowed to create a site without coordinates — the manual site
+// forms keep requiring real ones.
+function autoSiteForSingleCustomer(c) {
+  const s = {
+    id: store.id(), name: c.name, address: c.officeAddress || '',
+    lat: null, lng: null, radiusFt: 500, tagId: '', active: true, customerId: c.id,
+  };
+  db.sites.push(s);
+  return s;
+}
 // Manager-facing customer record WITH rollup counts across its sites.
 function pubCustomer(c) {
   const sites = db.sites.filter((s) => s.customerId === c.id);
   const siteIds = new Set(sites.map((s) => s.id));
   return {
     id: c.id, name: c.name, contactName: c.contactName || '', phone: c.phone || '',
-    email: c.email || '', notes: c.notes || '', active: c.active !== false, createdAt: c.createdAt,
+    email: c.email || '', officeAddress: c.officeAddress || '', apEmail: c.apEmail || '',
+    siteType: c.siteType === 'single' ? 'single' : 'multi',
+    notes: c.notes || '', active: c.active !== false, createdAt: c.createdAt,
     siteCount: sites.length,
     openWorkOrders: db.workOrders.filter((w) => siteIds.has(w.siteId) && (w.status === 'open' || w.status === 'in_progress')).length,
     unreviewedReports: db.reports.filter((r) => siteIds.has(r.siteId) && r.status === 'submitted').length,
@@ -1091,6 +1110,11 @@ async function handle(req, res) {
       const b = await readBody(req);
       const site = db.sites.find((s) => s.id === b.siteId && s.active);
       if (!site) return err(res, 400, 'Pick a job site first (tap the site tag).');
+      // A site whose location was never set (the auto-created site of
+      // a single-site customer) has null coordinates — never compute a
+      // distance against them (null would silently behave like 0,0).
+      // Fail cleanly until the manager sets the site's location.
+      if (site.lat == null || site.lng == null) return err(res, 400, "This site's location isn't set up yet — ask your manager.");
       const st = statusOf(emp.id);
       if (!TRANSITIONS[st.status].includes(b.type)) {
         return err(res, 409, `Can't do that punch right now — you're currently ${st.status.replace('_', ' ')}.`);
@@ -1601,14 +1625,22 @@ async function handle(req, res) {
     }
     if (p === '/api/manager/customers' && method === 'POST') {
       if (!b.name || !String(b.name).trim()) return err(res, 400, 'Customer name is required.');
+      const siteType = b.siteType === undefined ? 'multi' : String(b.siteType);
+      if (siteType !== 'multi' && siteType !== 'single') return err(res, 400, 'Customer type must be "multi" or "single".');
+      const apEmail = String(b.apEmail || '').trim();
+      if (apEmail && !looksLikeEmail(apEmail)) return err(res, 400, "The AP email doesn't look like an email address.");
       const c = {
         id: store.id(), name: String(b.name).trim(),
         contactName: String(b.contactName || ''), phone: String(b.phone || ''),
-        email: String(b.email || ''), notes: String(b.notes || ''),
+        email: String(b.email || ''), officeAddress: String(b.officeAddress || ''), apEmail,
+        siteType, notes: String(b.notes || ''),
         active: true, createdAt: Date.now(),
       };
       db.customers.push(c);
-      logHistory({ ...mgrActor, entityType: 'customer', entityId: c.id, entityTitle: c.name, action: 'created', changes: { name: { from: null, to: c.name } } });
+      // A single-site customer is born with its one site (location not
+      // set yet — the manager adds coordinates on the site afterwards).
+      if (c.siteType === 'single') autoSiteForSingleCustomer(c);
+      logHistory({ ...mgrActor, entityType: 'customer', entityId: c.id, entityTitle: c.name, action: 'created', changes: { name: { from: null, to: c.name }, siteType: { from: null, to: c.siteType } } });
       store.save(); return ok(res, { customer: pubCustomer(c) });
     }
     const custDetail = p.match(/^\/api\/manager\/customers\/(\d+)\/detail$/);
@@ -1648,13 +1680,26 @@ async function handle(req, res) {
       const c = db.customers.find((x) => x.id === Number(custMatch[1]));
       if (!c) return err(res, 404, 'No such customer.');
       if (b.name !== undefined && !String(b.name).trim()) return err(res, 400, 'Customer name cannot be empty.');
-      const before = { name: c.name, contactName: c.contactName || '', phone: c.phone || '', email: c.email || '', notes: c.notes || '', active: c.active !== false };
+      if (b.siteType !== undefined && b.siteType !== 'multi' && b.siteType !== 'single') return err(res, 400, 'Customer type must be "multi" or "single".');
+      if (b.apEmail !== undefined && String(b.apEmail).trim() && !looksLikeEmail(b.apEmail)) return err(res, 400, "The AP email doesn't look like an email address.");
+      const before = { name: c.name, contactName: c.contactName || '', phone: c.phone || '', email: c.email || '', officeAddress: c.officeAddress || '', apEmail: c.apEmail || '', siteType: c.siteType === 'single' ? 'single' : 'multi', notes: c.notes || '', active: c.active !== false };
       if (b.name !== undefined) c.name = String(b.name).trim();
       if (b.contactName !== undefined) c.contactName = String(b.contactName);
       if (b.phone !== undefined) c.phone = String(b.phone);
       if (b.email !== undefined) c.email = String(b.email);
+      if (b.officeAddress !== undefined) c.officeAddress = String(b.officeAddress);
+      if (b.apEmail !== undefined) c.apEmail = String(b.apEmail).trim();
+      if (b.siteType !== undefined) c.siteType = b.siteType;
       if (b.notes !== undefined) c.notes = String(b.notes);
       if (b.active !== undefined) c.active = !!b.active;
+      // Switching a customer TO single-site while it has no sites at
+      // all auto-creates its one site from the customer info. With
+      // sites already present, the switch only records the type —
+      // nothing is created and nothing is deleted. Switching back to
+      // multi never touches sites either.
+      if (b.siteType === 'single' && !db.sites.some((s) => s.customerId === c.id)) {
+        autoSiteForSingleCustomer(c);
+      }
       const changes = {};
       for (const k of Object.keys(before)) {
         const av = k === 'active' ? c.active !== false : (c[k] || '');

@@ -1,6 +1,6 @@
 # Testing — actual results
 
-Verified locally on 2026-12-01 (Node v24.22.1) with `npm test`
+Verified locally on 2026-12-02 (Node v24.22.1) with `npm test`
 (`test/run-tests.js`). The suite spawns the real server on a test port
 (18741) with a throwaway data directory, a test manager password,
 `PUBLIC_BASE_URL` pointed at itself, `NTFY_BASE_URL` pointed at a
@@ -9,7 +9,7 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**665 checks passed, 0 failed.**
+**688 checks passed, 0 failed.**
 
 ## What was verified
 
@@ -414,6 +414,29 @@ server over HTTP the way phones and the manager browser would.
   contain **no navigation to Setup** for add-site; the API call the
   form makes is then driven directly and the new site is verified in
   the customer's detail list and in the rollup (`siteCount` 3).
+- **Customer office address, AP email, single-site type (new):** a
+  multi-site customer is created with `officeAddress` + `apEmail` +
+  `siteType: 'multi'` persisted and editable; a malformed AP email is
+  rejected on create **and** edit (400), as is an unknown type. A
+  **single-site** customer is born with its one site auto-created:
+  name and address carried over from the customer (address falls back
+  to `''` with no office address), 500 ft fence, no tag, active, and
+  **latitude/longitude null**. Switching multi→single with **zero
+  sites** auto-creates the same way (using the just-edited office
+  address); single→multi keeps the site; multi→single **with** sites
+  creates and deletes nothing. A punch at the null-location site
+  fails cleanly with **"This site's location isn't set up yet"**
+  (400 — no distance is ever computed against 0,0), and after the
+  manager sets the site's coordinates the same employee clocks in
+  and out normally. A site-less probe customer's office address and
+  AP email (plus every customer's AP email) are asserted **absent**
+  from the employee sites payload, as are the `officeAddress` /
+  `apEmail` field names themselves. The served `app.js` is asserted
+  to carry both forms' new fields and radio selectors, the
+  **Location not set** badge, and the "Single-site customer — this is
+  their only site" note. A legacy customer record without the new
+  fields migrates to `''` / `''` / `'multi'` through the real
+  `Store`.
 - **Migration (new):** a hand-written legacy `db.json` with **no
   `customers` array and no `customerId` on its site** loads through the
   real `Store` and normalizes to `customers: []` and

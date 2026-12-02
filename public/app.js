@@ -921,6 +921,10 @@ function tabs() {
 }
 // Display label for a site that belongs to a customer: "Customer — Site".
 const siteLabel = (s) => (s && s.customerName ? `${s.customerName} — ${s.name}` : (s ? s.name : ''));
+// Badge for a site whose map location was never set (the auto-created
+// site of a single-site customer): coordinates are null until the
+// manager sets them, and punches there are refused until then.
+const locBadge = (s) => (s && (s.lat == null || s.lng == null)) ? ' <span class="pill">Location not set</span>' : '';
 const custPrefix = (customerName) => (customerName ? esc(customerName) + ' — ' : '');
 async function renderManager() {
   $('#whoami').textContent = 'Manager';
@@ -1269,7 +1273,7 @@ async function drawCustomers() {
     <div class="card"><h3>Customers</h3>
       ${custs.customers.length ? custs.customers.map((c) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
         <div><strong>${esc(c.name)}</strong>${c.active ? '' : ' · <span class="err">inactive</span>'}<br>
-        <span class="muted">${c.siteCount} site${c.siteCount === 1 ? '' : 's'} · ${c.openWorkOrders} open work order${c.openWorkOrders === 1 ? '' : 's'} · ${c.unreviewedReports} unreviewed report${c.unreviewedReports === 1 ? '' : 's'}</span></div>
+        <span class="muted">${c.siteType === 'single' ? 'Single-site customer' : 'Multi-site customer'} · ${c.siteCount} site${c.siteCount === 1 ? '' : 's'} · ${c.openWorkOrders} open work order${c.openWorkOrders === 1 ? '' : 's'} · ${c.unreviewedReports} unreviewed report${c.unreviewedReports === 1 ? '' : 's'}</span></div>
         <div class="fix"><button class="small" data-opencust="${c.id}">Open</button></div></div>`).join('') : '<p class="muted">No customers yet. Add your first customer below, then assign sites to it (here or in Setup).</p>'}
       ${unassigned.length ? `<div class="row" style="padding:8px 0">
         <div><strong>Unassigned sites</strong><br><span class="muted">${unassigned.length} site${unassigned.length === 1 ? '' : 's'} with no customer: ${unassigned.map((s) => esc(s.name)).join(', ')}</span></div>
@@ -1279,6 +1283,12 @@ async function drawCustomers() {
       <label>Customer name</label><input id="cuName">
       <label>Contact name</label><input id="cuContact">
       <div class="row"><div><label>Phone</label><input id="cuPhone"></div><div><label>Email</label><input id="cuEmail"></div></div>
+      <label>Office address</label><input id="cuOffice">
+      <label>AP email (accounts payable, for invoicing)</label><input id="cuApEmail">
+      <label>Customer type</label>
+      <div class="row"><label style="font-weight:400;color:var(--ink)"><input type="radio" name="cuType" value="multi" checked style="width:auto"> Multi-site customer</label>
+      <label style="font-weight:400;color:var(--ink)"><input type="radio" name="cuType" value="single" style="width:auto"> Single-site customer</label></div>
+      <p class="muted">A single-site customer's one site is created automatically from the customer name and office address — set its map location on the site afterwards.</p>
       <label>Notes</label><textarea id="cuNotes" rows="2"></textarea>
       <button id="cuAdd">Add customer</button> <span class="err" id="cuErr"></span>
     </div>`;
@@ -1292,7 +1302,7 @@ async function drawCustomers() {
   };
   $('#cuAdd').onclick = async () => {
     try {
-      await api('/api/manager/customers', { method: 'POST', body: { name: $('#cuName').value, contactName: $('#cuContact').value, phone: $('#cuPhone').value, email: $('#cuEmail').value, notes: $('#cuNotes').value } });
+      await api('/api/manager/customers', { method: 'POST', body: { name: $('#cuName').value, contactName: $('#cuContact').value, phone: $('#cuPhone').value, email: $('#cuEmail').value, officeAddress: $('#cuOffice').value, apEmail: $('#cuApEmail').value, siteType: body.querySelector('input[name="cuType"]:checked').value, notes: $('#cuNotes').value } });
       toast('Customer added ✓'); drawCustomers();
     } catch (e) { $('#cuErr').textContent = e.message; }
   };
@@ -1304,16 +1314,19 @@ async function drawCustomerDetail(id) {
   const c = d.customer;
   body.innerHTML = `
     <div class="row"><div class="fix"><button class="secondary small" id="custBack">← Customers</button></div>
-    <div><h3 style="margin:4px 0">${esc(c.name)}</h3>
-    <span class="muted">${c.contactName ? esc(c.contactName) + ' · ' : ''}${c.phone ? esc(c.phone) + ' · ' : ''}${c.email ? esc(c.email) : ''}${c.active ? '' : ' · <span class="err">inactive</span>'}</span></div></div>
+    <div><h3 style="margin:4px 0">${esc(c.name)} <span class="pill">${c.siteType === 'single' ? 'Single-site customer' : 'Multi-site customer'}</span></h3>
+    <span class="muted">${c.contactName ? esc(c.contactName) + ' · ' : ''}${c.phone ? esc(c.phone) + ' · ' : ''}${c.email ? esc(c.email) : ''}${c.active ? '' : ' · <span class="err">inactive</span>'}</span>
+    ${c.officeAddress ? `<br><span class="muted">Office: ${esc(c.officeAddress)}</span>` : ''}
+    ${c.apEmail ? `<br><span class="muted">AP email: ${esc(c.apEmail)}</span>` : ''}</div></div>
     ${c.notes ? `<div class="card"><p style="margin:0">${esc(c.notes)}</p></div>` : ''}
     <div class="card"><h3>Sites (${d.sites.length})</h3>
       ${d.siteDetails.length ? d.siteDetails.map((sd) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
-        <div><strong>${esc(sd.site.name)}</strong><br><span class="muted">${esc(sd.site.address)} · ${sd.workOrderCount} work orders · ${sd.reportCount} reports · ${sd.totalHours} h · $${sd.materialsSubtotal.toFixed(2)} materials</span></div>
+        <div><strong>${esc(sd.site.name)}</strong>${locBadge(sd.site)}<br><span class="muted">${esc(sd.site.address)} · ${sd.workOrderCount} work orders · ${sd.reportCount} reports · ${sd.totalHours} h · $${sd.materialsSubtotal.toFixed(2)} materials</span></div>
         <div class="fix"><button class="small" data-opensite="${sd.site.id}">Open</button></div></div>`).join('') : '<p class="muted">No sites assigned to this customer yet.</p>'}
+      ${c.siteType === 'single' && d.sites.some((s) => s.active) ? '<p class="muted">Single-site customer — this is their only site.</p>' : `
       <div class="row"><button class="secondary" id="custAddSite">Add a site for this customer</button></div>
       <div id="custSiteForm"></div>
-      <p class="muted">The site is added right here, under this customer — or assign an existing site from its site page here, or from Setup.</p>
+      <p class="muted">The site is added right here, under this customer — or assign an existing site from its site page here, or from Setup.</p>`}
     </div>
     <div class="card"><h3>History — all sites</h3>
       <p><strong>${d.totals.totalHours} job hours</strong> · <strong>$${d.totals.materialsSubtotal.toFixed(2)} materials</strong> · ${d.totals.workOrderCount} work orders · ${d.totals.reportCount} reports</p>
@@ -1332,6 +1345,12 @@ async function drawCustomerDetail(id) {
       <label>Customer name</label><input id="ceName" value="${esc(c.name)}">
       <label>Contact name</label><input id="ceContact" value="${esc(c.contactName)}">
       <div class="row"><div><label>Phone</label><input id="cePhone" value="${esc(c.phone)}"></div><div><label>Email</label><input id="ceEmail" value="${esc(c.email)}"></div></div>
+      <label>Office address</label><input id="ceOffice" value="${esc(c.officeAddress)}">
+      <label>AP email (accounts payable, for invoicing)</label><input id="ceApEmail" value="${esc(c.apEmail)}">
+      <label>Customer type</label>
+      <div class="row"><label style="font-weight:400;color:var(--ink)"><input type="radio" name="ceType" value="multi" ${c.siteType !== 'single' ? 'checked' : ''} style="width:auto"> Multi-site customer</label>
+      <label style="font-weight:400;color:var(--ink)"><input type="radio" name="ceType" value="single" ${c.siteType === 'single' ? 'checked' : ''} style="width:auto"> Single-site customer</label></div>
+      <p class="muted">Switching a customer with no sites to Single-site creates its one site automatically from the name and office address above.</p>
       <label>Notes</label><textarea id="ceNotes" rows="2">${esc(c.notes)}</textarea>
       <label class="row"><input type="checkbox" id="ceActive" style="width:auto" ${c.active ? 'checked' : ''}> Active (inactive customers are hidden from pickers but keep their history)</label>
       <div class="row"><button id="ceSave">Save changes</button><button class="danger" id="ceDelete">Delete customer</button></div>
@@ -1342,7 +1361,8 @@ async function drawCustomerDetail(id) {
   body.querySelectorAll('[data-opensite]').forEach((b) => { b.onclick = () => { custView = { siteId: Number(b.dataset.opensite) }; drawCustomers(); }; });
   body.querySelectorAll('[data-openmwo]').forEach((b) => { b.onclick = () => renderMgrWo(Number(b.dataset.openmwo)); });
   body.querySelectorAll('[data-openreport]').forEach((b) => { b.onclick = () => { mgrTab = 'reports'; renderManager(); }; });
-  $('#custAddSite').onclick = () => {
+  const custAddSiteBtn = $('#custAddSite'); // absent for a single-site customer that already has its site
+  if (custAddSiteBtn) custAddSiteBtn.onclick = () => {
     const box = $('#custSiteForm');
     if (box.innerHTML) { box.innerHTML = ''; return; }
     box.innerHTML = `
@@ -1365,7 +1385,7 @@ async function drawCustomerDetail(id) {
   };
   $('#ceSave').onclick = async () => {
     try {
-      await api('/api/manager/customers/' + id, { method: 'PUT', body: { name: $('#ceName').value, contactName: $('#ceContact').value, phone: $('#cePhone').value, email: $('#ceEmail').value, notes: $('#ceNotes').value, active: $('#ceActive').checked } });
+      await api('/api/manager/customers/' + id, { method: 'PUT', body: { name: $('#ceName').value, contactName: $('#ceContact').value, phone: $('#cePhone').value, email: $('#ceEmail').value, officeAddress: $('#ceOffice').value, apEmail: $('#ceApEmail').value, siteType: body.querySelector('input[name="ceType"]:checked').value, notes: $('#ceNotes').value, active: $('#ceActive').checked } });
       toast('Customer updated ✓'); drawCustomers();
     } catch (e) { $('#ceErr').textContent = e.message; }
   };
@@ -1393,7 +1413,7 @@ async function drawCustSite(siteId) {
     <span class="muted">${site.customerName ? 'Customer: ' + esc(site.customerName) : 'No customer assigned'}</span></div></div>
     <div class="card"><h3>Site</h3>
       <p style="margin-top:0">${esc(site.address)}<br>
-      <span class="muted">Geofence: ${site.radiusFt} ft around ${site.lat}, ${site.lng} · Tag ID: ${esc(site.tagId || '(none)')}${site.active ? '' : ' · <span class="err">inactive</span>'}</span></p>
+      <span class="muted">Geofence: ${site.radiusFt} ft${site.lat == null ? '' : ` around ${site.lat}, ${site.lng}`}${locBadge(site)} · Tag ID: ${esc(site.tagId || '(none)')}${site.active ? '' : ' · <span class="err">inactive</span>'}</span></p>
       <label>Move to another customer</label><select id="siteCustSel">${custOpts}</select>
       <button id="siteCustSave">Save customer</button> <span class="err" id="siteCustErr"></span>
       <p class="muted">Geofence center, radius and tag are edited in Setup → Job sites.</p>
@@ -1763,7 +1783,7 @@ async function drawSetup() {
       Tap <strong>Copy site link</strong>, then in the free NFC Tools app: Write → Add a record → URL/URI → paste → Write → hold the tag to your phone.
       After that one write, tapping the tag opens this app set to that site.</p>
       ${sts.sites.map((s) => `<div class="card"><strong>${esc(s.name)}</strong> — ${esc(s.address)}<br>
-        <span class="muted">Tag ID: ${esc(s.tagId || '(none)')} · Fence: ${s.radiusFt} ft around ${s.lat}, ${s.lng}${s.customerName ? ' · Customer: ' + esc(s.customerName) : ' · No customer'} ${s.active ? '' : '· <span class="err">inactive</span>'}</span><br>
+        <span class="muted">Tag ID: ${esc(s.tagId || '(none)')} · Fence: ${s.radiusFt} ft${s.lat == null ? '' : ` around ${s.lat}, ${s.lng}`}${locBadge(s)}${s.customerName ? ' · Customer: ' + esc(s.customerName) : ' · No customer'} ${s.active ? '' : '· <span class="err">inactive</span>'}</span><br>
         <span class="muted">${base}/?tag=${encodeURIComponent(s.tagId || '')}</span>
         <div class="row"><button class="small" data-copysite="${s.id}" data-link="${base}/?tag=${encodeURIComponent(s.tagId || '')}" ${s.tagId ? '' : 'disabled'}>Copy site link</button>
         <button class="small secondary" data-editsite="${s.id}">Edit site</button></div>
@@ -1846,7 +1866,7 @@ async function drawSetup() {
     const box = $('#siteedit-' + s.id);
     box.innerHTML = `<label>Name</label><input id="esName" value="${esc(s.name)}">
       <label>Address</label><input id="esAddr" value="${esc(s.address)}">
-      <div class="row"><div><label>Latitude</label><input id="esLat" value="${s.lat}"></div><div><label>Longitude (negative in CA)</label><input id="esLng" value="${s.lng}"></div></div>
+      <div class="row"><div><label>Latitude</label><input id="esLat" value="${s.lat ?? ''}"></div><div><label>Longitude (negative in CA)</label><input id="esLng" value="${s.lng ?? ''}"></div></div>
       <label>Radius (ft)</label><input id="esRad" type="number" value="${s.radiusFt}">
       <label>Tag ID</label><input id="esTag" value="${esc(s.tagId)}">
       <label>Customer</label><select id="esCust">${custOpts(s.customerId)}</select>

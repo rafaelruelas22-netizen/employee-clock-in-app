@@ -964,6 +964,86 @@ async function main() {
       appJs.includes('(locked — this site is added under this customer)') && appJs.includes('customerId: id') && !appJs.includes('id="csCust"'));
     check('app.js add-site no longer navigates away to Setup', !appJs.includes('setupPreselectCustomer = id'));
 
+    console.log('\n— Customers: office address, AP email, single-site type —');
+    r = await req('/api/manager/customers', { method: 'POST', cookie, body: { name: 'Zum Services', officeAddress: '4919 Tidewater Ave, Oakland', apEmail: 'ap@zum.example', siteType: 'multi' } });
+    const custM = r.data.customer;
+    check('multi customer created with office address + AP email + type, no sites', r.status === 200 && custM.officeAddress === '4919 Tidewater Ave, Oakland' && custM.apEmail === 'ap@zum.example' && custM.siteType === 'multi' && custM.siteCount === 0, JSON.stringify(custM));
+    r = await req('/api/manager/customers', { method: 'POST', cookie, body: { name: 'Bad AP', apEmail: 'not-an-email' } });
+    check('customer with a malformed AP email rejected', r.status === 400);
+    r = await req(`/api/manager/customers/${custM.id}`, { method: 'PUT', cookie, body: { apEmail: 'still-not-an-email' } });
+    check('customer edit with a malformed AP email rejected', r.status === 400);
+    r = await req(`/api/manager/customers/${custM.id}`, { method: 'PUT', cookie, body: { siteType: 'bogus' } });
+    check('customer edit with an unknown type rejected', r.status === 400);
+    r = await req(`/api/manager/customers/${custM.id}`, { method: 'PUT', cookie, body: { officeAddress: '4919 Tidewater Ave, Oakland, CA', apEmail: 'payables@zum.example' } });
+    check('office address + AP email editable', r.status === 200 && r.data.customer.officeAddress === '4919 Tidewater Ave, Oakland, CA' && r.data.customer.apEmail === 'payables@zum.example', JSON.stringify(r.data.customer));
+    // Single-site customer: born with its one site.
+    r = await req('/api/manager/customers', { method: 'POST', cookie, body: { name: 'Solo Dental', officeAddress: '1200 Fruitvale Ave, Oakland', apEmail: 'billing@solo.example', siteType: 'single' } });
+    const custS = r.data.customer;
+    check('single-site customer created (type recorded, rollup counts its auto site)', r.status === 200 && custS.siteType === 'single' && custS.siteCount === 1 && custS.officeAddress === '1200 Fruitvale Ave, Oakland' && custS.apEmail === 'billing@solo.example', JSON.stringify(custS));
+    r = await req(`/api/manager/customers/${custS.id}/detail`, { cookie });
+    const autoSite = r.data.sites[0];
+    check('auto site: name/address/customer carried over, 500 ft fence, no tag, active, location NULL',
+      r.data.sites.length === 1 && autoSite.name === 'Solo Dental' && autoSite.address === '1200 Fruitvale Ave, Oakland' && autoSite.customerId === custS.id && autoSite.radiusFt === 500 && autoSite.tagId === '' && autoSite.active === true && autoSite.lat === null && autoSite.lng === null, JSON.stringify(autoSite));
+    r = await req('/api/manager/customers', { method: 'POST', cookie, body: { name: 'No Addr LLC', siteType: 'single' } });
+    const custN = r.data.customer;
+    r = await req(`/api/manager/customers/${custN.id}/detail`, { cookie });
+    check('single-site auto site address falls back to empty when no office address', r.data.sites.length === 1 && r.data.sites[0].address === '' && r.data.sites[0].lat === null, JSON.stringify(r.data.sites));
+    // Switch multi→single with ZERO sites auto-creates from customer info.
+    r = await req(`/api/manager/customers/${custM.id}`, { method: 'PUT', cookie, body: { siteType: 'single' } });
+    check('switch multi→single with zero sites recorded + auto site counted', r.status === 200 && r.data.customer.siteType === 'single' && r.data.customer.siteCount === 1, JSON.stringify(r.data.customer));
+    r = await req(`/api/manager/customers/${custM.id}/detail`, { cookie });
+    check('auto site from the switch uses the customer name + office address, location NULL', r.data.sites.length === 1 && r.data.sites[0].name === 'Zum Services' && r.data.sites[0].address === '4919 Tidewater Ave, Oakland, CA' && r.data.sites[0].lat === null && r.data.sites[0].lng === null, JSON.stringify(r.data.sites));
+    // Switch single→multi keeps the site untouched.
+    r = await req(`/api/manager/customers/${custM.id}`, { method: 'PUT', cookie, body: { siteType: 'multi' } });
+    check('switch single→multi keeps the existing site', r.status === 200 && r.data.customer.siteType === 'multi' && r.data.customer.siteCount === 1, JSON.stringify(r.data.customer));
+    // Switch multi→single WITH sites creates nothing and deletes nothing.
+    r = await req('/api/manager/sites', { method: 'POST', cookie, body: { name: 'Zum Annex', address: '1 Annex Way', lat: 37.81, lng: -122.26, radiusFt: 500, customerId: custM.id } });
+    check('second site added while multi', r.status === 200 && r.data.site.customerId === custM.id);
+    r = await req(`/api/manager/customers/${custM.id}`, { method: 'PUT', cookie, body: { siteType: 'single' } });
+    check('switch multi→single WITH sites creates nothing and deletes nothing', r.status === 200 && r.data.customer.siteType === 'single' && r.data.customer.siteCount === 2, JSON.stringify(r.data.customer));
+    // Punch guard: the null-location auto site refuses punches cleanly.
+    r = await req('/api/manager/employees', { method: 'POST', cookie, body: { name: 'Solo Worker' } });
+    const soloEmp = r.data.employee;
+    r = await req(`/api/manager/employees/${soloEmp.id}/link`, { cookie });
+    const soloToken = new URL(r.data.link).searchParams.get('me');
+    r = await req('/api/bind', { method: 'POST', body: { token: soloToken } });
+    const soloDevice = r.data.deviceToken;
+    check('solo worker device bound', r.status === 200 && !!soloDevice);
+    r = await req('/api/punch', { method: 'POST', device: soloDevice, body: { type: 'in', siteId: autoSite.id, ...INSIDE, photo: JPEG } });
+    check('punch at a location-not-set site fails cleanly (no 0,0 distance)', r.status === 400 && /location isn't set up/i.test(r.data.error), JSON.stringify(r.data));
+    r = await req(`/api/manager/sites/${autoSite.id}`, { method: 'PUT', cookie, body: { lat: INSIDE.lat, lng: INSIDE.lng } });
+    check('manager can set the auto site location afterwards', r.status === 200 && r.data.site.lat === INSIDE.lat && r.data.site.lng === INSIDE.lng, JSON.stringify(r.data.site));
+    r = await req('/api/punch', { method: 'POST', device: soloDevice, body: { type: 'in', siteId: autoSite.id, ...INSIDE, photo: JPEG } });
+    check('clock-in works once the location is set (other punches unaffected)', r.status === 200 && r.data.punch.withinFence === true, JSON.stringify(r.data));
+    r = await req('/api/punch', { method: 'POST', device: soloDevice, body: { type: 'out', siteId: autoSite.id, ...INSIDE, photo: JPEG } });
+    check('clock-out works at the fixed site', r.status === 200);
+    // Privacy: customer office address + AP email are manager-only. (A
+    // single-site customer's office address also lives on its auto site
+    // AS the site's own address — that is the site's field, by design.
+    // The probe customer below has no sites, so neither string may
+    // appear in any employee payload.)
+    r = await req('/api/manager/customers', { method: 'POST', cookie, body: { name: 'Privacy Probe', officeAddress: '999 Hidden HQ Blvd', apEmail: 'hidden@probe.example', siteType: 'multi' } });
+    check('privacy probe customer created (multi, no sites)', r.status === 200 && r.data.customer.siteCount === 0);
+    r = await req('/api/sites', { device: soloDevice });
+    const empText2 = JSON.stringify(r.data);
+    check('employee payloads contain NO customer office address or AP email', !empText2.includes('999 Hidden HQ Blvd') && !empText2.includes('hidden@probe.example') && !empText2.includes('payables@zum.example') && !empText2.includes('billing@solo.example') && !empText2.includes('apEmail') && !empText2.includes('officeAddress'), empText2.slice(0, 300));
+    check('app.js customer forms carry office address + AP email + the type selector',
+      appJs.includes('id="cuOffice"') && appJs.includes('id="cuApEmail"') && appJs.includes('id="ceOffice"') && appJs.includes('id="ceApEmail"') && appJs.includes('name="cuType"') && appJs.includes('name="ceType"') && appJs.includes('Multi-site customer') && appJs.includes('Single-site customer'));
+    check('app.js shows the Location not set badge + the single-site only-site note',
+      appJs.includes('Location not set') && appJs.includes('Single-site customer — this is their only site'));
+    // Migration: a legacy customer record without the new fields.
+    const migCustDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clockin-migcust-'));
+    fs.writeFileSync(path.join(migCustDir, 'db.json'), JSON.stringify({
+      nextId: 50, seq: 0, managerPasswordHash: null, employees: [],
+      customers: [{ id: 3, name: 'Old Customer', contactName: 'Pat', phone: '555', email: 'old@example.com', notes: '', active: true, createdAt: 1 }],
+      sites: [], punches: [], shifts: [],
+    }));
+    const migCustOut = execFileSync('node', ['-e',
+      `const { Store } = require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'store.js'))}); const st = new Store(${JSON.stringify(migCustDir)}); const c = st.db.customers[0]; console.log(JSON.stringify({ officeAddress: c.officeAddress, apEmail: c.apEmail, siteType: c.siteType }));`,
+    ], { encoding: 'utf8' });
+    const migCust = JSON.parse(migCustOut.trim().split('\n').pop());
+    check('legacy customer migrates: officeAddress/apEmail default to empty, siteType to multi', migCust.officeAddress === '' && migCust.apEmail === '' && migCust.siteType === 'multi', migCustOut);
+
     console.log('\n— Migration: legacy DB without customers —');
     const migDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clockin-mig-'));
     fs.writeFileSync(path.join(migDir, 'db.json'), JSON.stringify({
