@@ -94,6 +94,33 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
 - **Pay periods** are the **1st–15th** and **16th–end of month**. Paid
   hours = shift time − lunch; breaks stay paid and are shown separately.
   Day-by-day breakdown, crew totals, and **CSV export** for payroll.
+- **California overtime split (Labor Code §510)** — every paid hour in
+  the Pay Period report is classified **regular / overtime (1.5×) /
+  double time (2×)**, per day, per workweek, and in the period totals
+  (the CSV export carries the same columns plus a summary row per
+  workweek, and employees see the split for their own days under
+  **My pay period** on their home screen):
+  - **Daily:** first 8 paid hours in a workday are regular, hours over
+    8 up to 12 are overtime, hours over 12 are double time.
+  - **Weekly:** regular hours over 40 in a workweek reclassify to
+    overtime. Hours already classified as daily overtime/double time
+    do not count toward the 40 — no pyramiding; each hour is paid
+    once, at its highest rate. Reclassification is chronological:
+    regular hours accumulate through the week and only the hours past
+    40 move.
+  - **Seventh consecutive day:** an employee who works **all 7 days of
+    one workweek** gets, on the 7th day of work in that week, the
+    first 8 hours at 1.5× and hours over 8 at 2× (this replaces the
+    normal daily split for that day). Seven consecutive days spanning
+    two workweeks does **not** trigger this.
+  - Overtime is computed on **whole workweeks**, even when a workweek
+    straddles a pay-period boundary; only the in-period days are
+    summed into the period totals.
+  - The **workweek start day** is a manager setting (**Setup →
+    Payroll — workweek**, default **Sunday**). Because reports are
+    derived from the punches, changing it recalculates every report
+    immediately. Hours only — the app stores no pay rates, so no
+    dollar amounts are computed.
 
 ## Employee PIN login
 

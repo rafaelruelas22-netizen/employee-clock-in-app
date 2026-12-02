@@ -1011,6 +1011,175 @@ async function main() {
     check('app.js has the Pay Period day drill-down + delete whole shift', appJs.includes('data-ppday') && appJs.includes('/api/manager/day-detail') && appJs.includes('Delete whole shift') && appJs.includes('/api/manager/punches/shift/'));
     check('app.js marks corrected punches with a Manager correction label', appJs.includes('Manager correction') && appJs.includes('editedByManager'));
 
+    console.log('\n— California overtime split (LC §510) —');
+    // All scenarios use January/February 2027 (PST, -08:00, no DST
+    // transitions) and fresh employees. Sunday-start weeks:
+    // A: Jan 3–9 · B: Jan 10–16 · C: Jan 17–23 · D: Jan 24–30.
+    const OT = (date, h, m = 0) => Date.parse(`${date}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00-08:00`);
+    const mkOtEmp = async (name) => (await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name } })).data.employee;
+    const addDay = async (empId, date, hours) => {
+      const inTs = OT(date, 8);
+      let r1 = await req('/api/manager/punches', { method: 'POST', cookie: mc, body: { employeeId: empId, siteId: oakwood.id, type: 'in', ts: inTs } });
+      let r2 = await req('/api/manager/punches', { method: 'POST', cookie: mc, body: { employeeId: empId, siteId: oakwood.id, type: 'out', ts: inTs + hours * 3600000 } });
+      if (r1.status !== 200 || r2.status !== 200) throw new Error('addDay failed ' + JSON.stringify([r1.data, r2.data]));
+    };
+    const ppRow = async (empId, start, end) => {
+      const rr = await req(`/api/manager/payperiod?start=${start}&end=${end}`, { cookie: mc });
+      return { report: rr.data, row: rr.data.employees.find((e) => e.employeeId === empId) };
+    };
+    const dSplit = (row, date) => row.days.find((d) => d.date === date);
+    const splitIs = (s, reg, ot, dt) => !!s && s.regularH === reg && s.overtimeH === ot && s.doubleTimeH === dt;
+    const totalsAre = (row, paid, reg, ot, dt) => !!row && row.paidH === paid && row.regularH === reg && row.overtimeH === ot && row.doubleTimeH === dt;
+    const invariantOk = (row) => !!row && row.days.every((d) => Math.abs(d.regularH + d.overtimeH + d.doubleTimeH - d.paidH) < 0.001)
+      && Math.abs(row.regularH + row.overtimeH + row.doubleTimeH - row.paidH) < 0.001
+      && row.weeks.every((w) => Math.abs(w.regularH + w.overtimeH + w.doubleTimeH - w.paidH) < 0.001);
+
+    // Settings: default Sunday, manager-only, validated.
+    r = await req('/api/manager/settings', { cookie: mc });
+    check('workweek start defaults to Sunday (0)', r.status === 200 && r.data.workweekStart === 0, JSON.stringify(r.data));
+    r = await req('/api/manager/settings');
+    check('settings require manager login (401)', r.status === 401);
+    r = await req('/api/manager/settings', { method: 'PUT', cookie: mc, body: { workweekStart: 7 } });
+    check('workweek start 7 rejected (400)', r.status === 400);
+    r = await req('/api/manager/settings', { method: 'PUT', device: techDevice, body: { workweekStart: 1 } });
+    check('employee device cannot change settings (401)', r.status === 401);
+
+    // Daily splits: 10h day -> 8/2/0; 13h day -> 8/4/1.
+    const otDaily = await mkOtEmp('OT Daily');
+    await addDay(otDaily.id, '2027-01-04', 10);
+    await addDay(otDaily.id, '2027-01-05', 13);
+    let out = await ppRow(otDaily.id, '2027-01-01', '2027-01-15');
+    check('10h day splits 8 reg / 2 OT / 0 DT', splitIs(dSplit(out.row, '2027-01-04'), 8, 2, 0), JSON.stringify(out.row && out.row.days));
+    check('13h day splits 8 reg / 4 OT / 1 DT', splitIs(dSplit(out.row, '2027-01-05'), 8, 4, 1), JSON.stringify(out.row && out.row.days));
+    check('daily-scenario totals 23 paid = 16 reg / 6 OT / 1 DT', totalsAre(out.row, 23, 16, 6, 1), JSON.stringify(out.row));
+    check('invariant reg+OT+DT = paid (daily scenario)', invariantOk(out.row));
+
+    // Five 9h days: daily OT only, no weekly OT (regular sum is exactly 40).
+    const otWD = await mkOtEmp('OT Week Daily');
+    for (const d of ['2027-01-04', '2027-01-05', '2027-01-06', '2027-01-07', '2027-01-08']) await addDay(otWD.id, d, 9);
+    out = await ppRow(otWD.id, '2027-01-01', '2027-01-15');
+    check('five 9h days: 40 reg / 5 OT / 0 DT (no pyramiding)', totalsAre(out.row, 45, 40, 5, 0), JSON.stringify(out.row));
+    check('invariant holds (five 9h days)', invariantOk(out.row));
+
+    // Five 8h days + Saturday 4h: pure weekly OT.
+    const otWk = await mkOtEmp('OT Weekly');
+    for (const d of ['2027-01-04', '2027-01-05', '2027-01-06', '2027-01-07', '2027-01-08']) await addDay(otWk.id, d, 8);
+    await addDay(otWk.id, '2027-01-09', 4);
+    out = await ppRow(otWk.id, '2027-01-01', '2027-01-15');
+    check('five 8h + Sat 4h: 40 reg / 4 OT', totalsAre(out.row, 44, 40, 4, 0), JSON.stringify(out.row));
+    check('Saturday itself reclassifies to 0 reg / 4 OT', splitIs(dSplit(out.row, '2027-01-09'), 0, 4, 0), JSON.stringify(out.row && out.row.days));
+
+    // Four 10h days = 40 paid, all OT is daily; weekly OT 0.
+    const ot410 = await mkOtEmp('OT Four Tens');
+    for (const d of ['2027-01-04', '2027-01-05', '2027-01-06', '2027-01-07']) await addDay(ot410.id, d, 10);
+    out = await ppRow(ot410.id, '2027-01-01', '2027-01-15');
+    check('four 10h days: 32 reg / 8 OT / 0 DT', totalsAre(out.row, 40, 32, 8, 0), JSON.stringify(out.row));
+
+    // Seventh day, 6h: all 7 days of week B worked.
+    const ot7a = await mkOtEmp('OT Seventh Six');
+    for (const d of ['2027-01-10', '2027-01-11', '2027-01-12', '2027-01-13', '2027-01-14', '2027-01-15', '2027-01-16']) await addDay(ot7a.id, d, 6);
+    out = await ppRow(ot7a.id, '2027-01-01', '2027-01-15');
+    check('7th day (Jan 16 is in the next period; period row shows days 1–6 regular)', !!out.row && out.row.regularH === 36, JSON.stringify(out.row));
+    out = await ppRow(ot7a.id, '2027-01-16', '2027-01-31');
+    check('7th day 6h splits 0 reg / 6 OT / 0 DT', splitIs(dSplit(out.row, '2027-01-16'), 0, 6, 0), JSON.stringify(out.row && out.row.days));
+    const ot7aFull1 = await ppRow(ot7a.id, '2027-01-01', '2027-01-15');
+    const ot7aFull2 = out;
+    check('seven 6h days total 36 reg / 6 OT / 0 DT across the two periods',
+      ot7aFull1.row.regularH + ot7aFull2.row.regularH === 36 && ot7aFull1.row.overtimeH + ot7aFull2.row.overtimeH === 6 && ot7aFull2.row.doubleTimeH === 0);
+
+    // Seventh day, 10h: 8 OT / 2 DT (week C).
+    const ot7b = await mkOtEmp('OT Seventh Ten');
+    for (const d of ['2027-01-17', '2027-01-18', '2027-01-19', '2027-01-20', '2027-01-21', '2027-01-22']) await addDay(ot7b.id, d, 6);
+    await addDay(ot7b.id, '2027-01-23', 10);
+    out = await ppRow(ot7b.id, '2027-01-16', '2027-01-31');
+    check('7th day 10h splits 0 reg / 8 OT / 2 DT', splitIs(dSplit(out.row, '2027-01-23'), 0, 8, 2), JSON.stringify(out.row && out.row.days));
+    check('seven-day week totals 36 reg / 8 OT / 2 DT', totalsAre(out.row, 46, 36, 8, 2), JSON.stringify(out.row));
+    check('invariant holds (7th day 10h)', invariantOk(out.row));
+
+    // Seventh day, 14h: 8 OT / 6 DT (week D, light earlier days).
+    const ot7c = await mkOtEmp('OT Seventh Fourteen');
+    for (const d of ['2027-01-24', '2027-01-25', '2027-01-26', '2027-01-27', '2027-01-28', '2027-01-29']) await addDay(ot7c.id, d, 2);
+    await addDay(ot7c.id, '2027-01-30', 14);
+    out = await ppRow(ot7c.id, '2027-01-16', '2027-01-31');
+    check('7th day 14h splits 0 reg / 8 OT / 6 DT', splitIs(dSplit(out.row, '2027-01-30'), 0, 8, 6), JSON.stringify(out.row && out.row.days));
+    check('invariant holds (7th day 14h)', invariantOk(out.row));
+
+    // Seven consecutive days SPANNING two workweeks (Thu Feb 4 – Wed
+    // Feb 10): no 7th-day classification anywhere; plain daily splits.
+    const otSpan = await mkOtEmp('OT Spanning');
+    for (const d of ['2027-02-04', '2027-02-05', '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09', '2027-02-10']) await addDay(otSpan.id, d, 9);
+    out = await ppRow(otSpan.id, '2027-02-01', '2027-02-15');
+    check('spanning 7 days: 7th consecutive day (Feb 10) keeps normal daily split 8/1/0', splitIs(dSplit(out.row, '2027-02-10'), 8, 1, 0), JSON.stringify(out.row && out.row.days));
+    check('spanning totals 56 reg / 7 OT / 0 DT', totalsAre(out.row, 63, 56, 7, 0), JSON.stringify(out.row));
+
+    // Pay-period straddle: week B (Jan 10–16) starts before the Jan
+    // 16–31 period. Pre-period regular accumulation 34 -> the in-period
+    // Saturday (8h) splits 6 reg / 2 OT.
+    const otStrad = await mkOtEmp('OT Straddle');
+    for (const d of ['2027-01-11', '2027-01-12', '2027-01-13', '2027-01-14']) await addDay(otStrad.id, d, 8);
+    await addDay(otStrad.id, '2027-01-15', 2);
+    await addDay(otStrad.id, '2027-01-16', 8);
+    out = await ppRow(otStrad.id, '2027-01-16', '2027-01-31');
+    check('straddle: in-period day splits 6 reg / 2 OT (34 pre-period regular hours)', splitIs(dSplit(out.row, '2027-01-16'), 6, 2, 0), JSON.stringify(out.row && out.row.days));
+    check('straddle: week row covers the whole workweek (Jan 10–16) with in-period totals only',
+      !!out.row && out.row.weeks.length === 1 && out.row.weeks[0].weekStart === '2027-01-10' && out.row.weeks[0].weekEnd === '2027-01-16' && out.row.weeks[0].regularH === 6 && out.row.weeks[0].overtimeH === 2,
+      JSON.stringify(out.row && out.row.weeks));
+    // Same shape with 38 pre-period regular hours -> 2 reg / 6 OT.
+    const otStrad2 = await mkOtEmp('OT Straddle 38');
+    for (const d of ['2027-01-11', '2027-01-12', '2027-01-13', '2027-01-14']) await addDay(otStrad2.id, d, 8);
+    await addDay(otStrad2.id, '2027-01-15', 6);
+    await addDay(otStrad2.id, '2027-01-16', 8);
+    out = await ppRow(otStrad2.id, '2027-01-16', '2027-01-31');
+    check('straddle (38 pre-period regular): in-period day splits 2 reg / 6 OT', splitIs(dSplit(out.row, '2027-01-16'), 2, 6, 0), JSON.stringify(out.row && out.row.days));
+
+    // Corrections interplay: lengthen OT Daily's Jan 4 shift 10h -> 13h.
+    r = await req(`/api/manager/day-detail?employeeId=${otDaily.id}&date=2027-01-04`, { cookie: mc });
+    const outPunch = r.data.shifts.flatMap((g) => g.punches).find((p) => p.type === 'out');
+    r = await req(`/api/manager/punches/${outPunch.id}`, { method: 'PUT', cookie: mc, body: { ts: OT('2027-01-04', 21) } });
+    check('correction (clock-out 18:00 -> 21:00) saved', r.status === 200);
+    out = await ppRow(otDaily.id, '2027-01-01', '2027-01-15');
+    check('after correction the day re-splits to 8 reg / 4 OT / 1 DT', splitIs(dSplit(out.row, '2027-01-04'), 8, 4, 1), JSON.stringify(out.row && out.row.days));
+
+    // Workweek-start setting changes the grouping: Sat Jan 9 + Sun
+    // Jan 10 + Mon–Fri Jan 11–15, all 8h days.
+    const otSet = await mkOtEmp('OT Setting');
+    for (const d of ['2027-01-09', '2027-01-10', '2027-01-11', '2027-01-12', '2027-01-13', '2027-01-14', '2027-01-15']) await addDay(otSet.id, d, 8);
+    out = await ppRow(otSet.id, '2027-01-01', '2027-01-15');
+    check('Sunday start (default): Sun-start week Jan 10–16 holds 6 days -> 48 reg / 8 OT', totalsAre(out.row, 56, 48, 8, 0) && out.report.weekStartDay === 0, JSON.stringify(out.row));
+    r = await req('/api/manager/settings', { method: 'PUT', cookie: mc, body: { workweekStart: 1 } });
+    check('workweek start can be set to Monday', r.status === 200 && r.data.workweekStart === 1);
+    out = await ppRow(otSet.id, '2027-01-01', '2027-01-15');
+    check('Monday start: same punches regroup -> 56 reg / 0 OT', totalsAre(out.row, 56, 56, 0, 0) && out.report.weekStartDay === 1, JSON.stringify(out.row));
+    r = await req('/api/manager/settings', { method: 'PUT', cookie: mc, body: { workweekStart: 0 } });
+    check('workweek start restored to Sunday', r.status === 200 && r.data.workweekStart === 0);
+    out = await ppRow(otSet.id, '2027-01-01', '2027-01-15');
+    check('restoring Sunday start restores the original split', totalsAre(out.row, 56, 48, 8, 0), JSON.stringify(out.row));
+
+    // CSV carries the new columns and per-week summary rows.
+    r = await req('/api/manager/payperiod?start=2027-01-01&end=2027-01-15&format=csv', { cookie: mc });
+    check('CSV header has Regular/Overtime/Double-Time columns', typeof r.data === 'string' && r.data.includes('Regular Hours,Overtime Hours,Double-Time Hours'));
+    check('CSV has per-week summary rows', typeof r.data === 'string' && r.data.includes(' WEEK 2027-01-03 to 2027-01-09'), String(r.data).slice(0, 200));
+
+    // Employee-facing view: own current pay period with the split.
+    const otSelf = await mkOtEmp('OT Self View');
+    r = await req(`/api/manager/employees/${otSelf.id}/link`, { cookie: mc });
+    r = await req('/api/bind', { method: 'POST', body: { token: new URL(r.data.link).searchParams.get('me') } });
+    const selfDevice = r.data.deviceToken;
+    const nowMs = Date.now();
+    r = await req('/api/manager/punches', { method: 'POST', cookie: mc, body: { employeeId: otSelf.id, siteId: oakwood.id, type: 'in', ts: nowMs - 60000 } });
+    r = await req('/api/manager/punches', { method: 'POST', cookie: mc, body: { employeeId: otSelf.id, siteId: oakwood.id, type: 'out', ts: nowMs - 60000 + 10 * 3600000 } });
+    r = await req('/api/me/payperiod', { device: selfDevice });
+    check('employee sees own pay period with split (10h today -> 8 reg / 2 OT)',
+      r.status === 200 && !!r.data.me && r.data.me.employeeId === otSelf.id && r.data.me.days.length === 1 && splitIs(r.data.me.days[0], 8, 2, 0),
+      JSON.stringify(r.data).slice(0, 300));
+    r = await req('/api/me/payperiod');
+    check('employee pay period requires a linked phone (401)', r.status === 401);
+
+    // Frontend wiring for the OT UI.
+    check('app.js shows the CA overtime note + week breakdown in Pay Period', appJs.includes('California overtime') && appJs.includes('weekStart') && appJs.includes('Week ${w.weekStart}'));
+    check('app.js has the Setup workweek-start control', appJs.includes('Workweek starts on') && appJs.includes('/api/manager/settings'));
+    check('app.js loads the employee pay-period split', appJs.includes('/api/me/payperiod') && appJs.includes('loadMyPayPeriod'));
+
     console.log('\n— Frontend serves —');
     const home = await fetch(BASE + '/');
     const html = await home.text();

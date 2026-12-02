@@ -931,6 +931,22 @@ async function handle(req, res) {
         .sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)).map(pubShift);
       return ok(res, { shifts: rows });
     }
+    if (p === '/api/me/payperiod' && method === 'GET') {
+      // The employee's own current pay period (1st–15th / 16th–end, in
+      // the app timezone), with the same CA overtime split the manager
+      // sees. Only this employee's row is ever returned.
+      const parts = {};
+      for (const part of new Intl.DateTimeFormat('en-CA', { timeZone: TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())) parts[part.type] = part.value;
+      const y = Number(parts.year), m = Number(parts.month), d = Number(parts.day);
+      const mm = String(m).padStart(2, '0');
+      const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+      const startDate = d <= 15 ? `${y}-${mm}-01` : `${y}-${mm}-16`;
+      const endDate = d <= 15 ? `${y}-${mm}-15` : `${y}-${mm}-${lastDay}`;
+      const weekStartDow = Number.isInteger(db.settings.workweekStart) ? db.settings.workweekStart : 0;
+      const report = payPeriodReport(db, startDate, endDate, TIMEZONE, weekStartDow);
+      const mine = report.employees.find((e) => e.employeeId === emp.id) || null;
+      return ok(res, { startDate, endDate, weekStartDay: weekStartDow, me: mine });
+    }
     if (p === '/api/punch' && method === 'POST') {
       const b = await readBody(req);
       const site = db.sites.find((s) => s.id === b.siteId && s.active);
@@ -1262,6 +1278,17 @@ async function handle(req, res) {
       logHistory({ ...mgrActor, entityType: 'manager', entityId: null, entityTitle: 'Manager password', action: 'password_changed' });
       store.save();
       return ok(res, { ok: true });
+    }
+    // app settings (workweek start drives all California overtime math)
+    if (p === '/api/manager/settings' && method === 'GET') {
+      return ok(res, { workweekStart: Number.isInteger(db.settings.workweekStart) ? db.settings.workweekStart : 0 });
+    }
+    if (p === '/api/manager/settings' && method === 'PUT') {
+      const w = Number(b.workweekStart);
+      if (!Number.isInteger(w) || w < 0 || w > 6) return err(res, 400, 'Workweek start must be a day of the week (0 = Sunday … 6 = Saturday).');
+      db.settings.workweekStart = w;
+      store.save();
+      return ok(res, { workweekStart: w });
     }
     // employees
     if (p === '/api/manager/employees' && method === 'GET') return ok(res, { employees: db.employees.map(pubEmployee) });
@@ -1798,12 +1825,14 @@ async function handle(req, res) {
     }
     // pay period
     if (p === '/api/manager/payperiod' && method === 'GET') {
-      const report = payPeriodReport(db, url.searchParams.get('start'), url.searchParams.get('end'), TIMEZONE);
+      const weekStartDow = Number.isInteger(db.settings.workweekStart) ? db.settings.workweekStart : 0;
+      const report = payPeriodReport(db, url.searchParams.get('start'), url.searchParams.get('end'), TIMEZONE, weekStartDow);
       if (url.searchParams.get('format') === 'csv') {
-        const lines = ['Employee,Date,Gross Hours,Lunch Hours,Break Hours,Paid Hours'];
-        for (const e of report.employees) for (const d of e.days) lines.push(`"${e.name}",${d.date},${d.grossH},${d.lunchH},${d.breakH},${d.paidH}`);
-        for (const e of report.employees) lines.push(`"${e.name} TOTAL",${report.startDate} to ${report.endDate},${e.grossH},${e.lunchH},${e.breakH},${e.paidH}`);
-        lines.push(`CREW TOTAL,,${report.totals.grossH},${report.totals.lunchH},${report.totals.breakH},${report.totals.paidH}`);
+        const lines = ['Employee,Date,Gross Hours,Lunch Hours,Break Hours,Paid Hours,Regular Hours,Overtime Hours,Double-Time Hours'];
+        for (const e of report.employees) for (const d of e.days) lines.push(`"${e.name}",${d.date},${d.grossH},${d.lunchH},${d.breakH},${d.paidH},${d.regularH},${d.overtimeH},${d.doubleTimeH}`);
+        for (const e of report.employees) for (const w of e.weeks) lines.push(`"${e.name} WEEK ${w.weekStart} to ${w.weekEnd}",,,,,,${w.regularH},${w.overtimeH},${w.doubleTimeH}`);
+        for (const e of report.employees) lines.push(`"${e.name} TOTAL",${report.startDate} to ${report.endDate},${e.grossH},${e.lunchH},${e.breakH},${e.paidH},${e.regularH},${e.overtimeH},${e.doubleTimeH}`);
+        lines.push(`CREW TOTAL,,${report.totals.grossH},${report.totals.lunchH},${report.totals.breakH},${report.totals.paidH},${report.totals.regularH},${report.totals.overtimeH},${report.totals.doubleTimeH}`);
         return send(res, 200, lines.join('\n'), { 'Content-Type': 'text/csv', 'Content-Disposition': `attachment; filename="payperiod-${report.startDate}.csv"` });
       }
       return ok(res, report);

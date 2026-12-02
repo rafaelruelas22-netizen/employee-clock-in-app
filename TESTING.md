@@ -9,7 +9,7 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**357 checks passed, 0 failed.**
+**397 checks passed, 0 failed.**
 
 ## What was verified
 
@@ -45,6 +45,24 @@ server over HTTP the way phones and the manager browser would.
   CSV export contains crew totals. After a manager correction moving
   lunch_end to 13:00, the same period recalculates to **lunch 1.00,
   paid 8.00** — corrections flow through.
+- **California overtime split (LC §510), 40 checks, Jan/Feb 2027
+  scenarios:** daily splits (10h → 8/2/0; 13h → 8/4/1); five 9h days →
+  40 reg / 5 OT (no pyramiding); five 8h + Sat 4h → 40 reg / 4 OT with
+  the Saturday itself reclassified; four 10h days → 32 reg / 8 OT;
+  seventh-day rule at 6h (0/6/0), 10h (0/8/2), and 14h (0/8/6) when all
+  7 days of one workweek are worked; seven consecutive days spanning
+  two workweeks (Thu–Wed) keeps normal daily splits; pay-period
+  straddle — a workweek starting before the period with 34 (and 38)
+  pre-period regular hours reclassifies the first in-period day to
+  6 reg / 2 OT (resp. 2 reg / 6 OT), and the week row spans the whole
+  workweek while summing in-period days only; a punch correction
+  re-splits the day; the workweek-start setting (default Sunday)
+  regroups the same punches under Monday start (48 reg / 8 OT →
+  56 reg / 0 OT) and restoring Sunday restores the split; settings are
+  manager-only and validated; CSV carries Regular/Overtime/Double-Time
+  columns and per-week rows; employees see their own split via
+  `/api/me/payperiod` (401 unlinked); reg+OT+DT = paid is asserted for
+  every day, week, and period row checked.
 - **Recorded-order state machine (regression test for a real earlier
   bug):** clock in → break_start → manager edits the clock-in timestamp
   to *after* the break_start → **break_end still succeeds**, because live
