@@ -91,32 +91,44 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   the login screen; after a successful Employee PIN login the flow
   starts automatically with that site. The flow is the same for the
   GC and Janitorial teams.
-- **Fresh tag tap required for clock-in / clock-out (tagged sites):**
-  at a site that has a Tag ID, a **Clock In** or **Clock Out** punch
-  is accepted only if that employee has a registered tap of that
-  site's tag within the last **5 minutes** — the tap proves the
-  employee is physically at the tag. Each tap authorizes exactly
-  **one** punch: a successful punch consumes it, so clocking out
-  needs its own fresh tap. The tap is registered automatically
-  (`POST /api/tag-tap`, which resolves the tag server-side) whenever
-  a tag event happens: the tag tap that opens the app (the `?tag=`
-  link), an Android in-page NFC scan, or the pending tag after an
-  Employee PIN login — the same events that arm the tag flow, so the
-  flow just works. An employee who opened the app from the home
+- **Fresh tag tap required for clock-in / clock-out (tagged sites,
+  Janitorial sessions only):** at a site that has a Tag ID, a
+  **Clock In** or **Clock Out** punch from a **Janitorial** session —
+  a Janitorial-team employee, or a field-work session in janitor
+  mode — is accepted only if that employee has a registered tap of
+  that site's tag within the last **5 minutes** — the tap proves the
+  employee is physically at the tag. **GC sessions never need a
+  tap** (GC team, or the manager in GC field mode): they punch with
+  photo + in-fence GPS alone. The geofence applies to everyone, tap
+  or not. Each tap authorizes exactly **one** punch: a successful
+  punch consumes it, so clocking out needs its own fresh tap. The
+  tap is registered automatically (`POST /api/tag-tap`, which
+  resolves the tag server-side) whenever a tag event happens: the
+  tag tap that opens the app (the `?tag=` link), an Android in-page
+  NFC scan, or the pending tag after an Employee PIN login — the
+  same events that arm the tag flow, so the flow just works for both
+  teams. A tap-gated employee who opened the app from the home
   screen instead sees a hint on the punch card ("Clock in and clock
   out need a fresh tap of the site's NFC tag") and must tap the tag
   first; on Android the in-page **Scan NFC tag** button registers a
-  tap too, and a refusal offers that scan right on the error. The
-  refusal is a distinct `403` with code `tag_tap_required` ("Tap the
-  site's NFC tag to clock in — the tap proves you're on site."). A
-  **rejected** punch (wrong state, missing photo, no GPS, outside
-  the fence) never consumes the tap — fix the problem and punch again
-  on the same tap. **Lunch and break punches do not need a tap**,
-  sites without a Tag ID are unaffected (photo + fence as always),
-  and manager-entered punches (missed punch, close shift,
-  corrections, overrides) are exempt — they never pass through the
-  employee punch endpoint. Taps are stored in the database
-  (`tagTaps`), so they survive restarts.
+  tap too, and a refusal offers that scan right on the error. (The
+  hint, and the flag behind it — `tagTapRequired` on the employee
+  payload — follow the session: GC sessions never see tap messaging.
+  It is a boolean, never a team name.) The refusal is a distinct
+  `403` with code `tag_tap_required` ("Tap the site's NFC tag to
+  clock in — the tap proves you're on site."). A **rejected** punch
+  (wrong state, missing photo, no GPS, outside the fence) never
+  consumes the tap — fix the problem and punch again on the same
+  tap. **Lunch and break punches do not need a tap**, sites without
+  a Tag ID are unaffected (photo + fence as always), and
+  manager-entered punches (missed punch, close shift, corrections,
+  overrides) are exempt — they never pass through the employee punch
+  endpoint. Taps are stored in the database (`tagTaps`), so they
+  survive restarts. Every punch also stores the phone's GPS
+  coordinates, and the manager punch views (the Board's Recent
+  punches and the Pay Period day drill-down) show them next to the
+  distance from the site centre — "37.8901, -122.1491 · 120 ft from
+  site" — so the manager can see where each punch came from.
 - **Manager view** (reached only via the **`/manager`** entrance —
   see "Entry points" below): a tab bar with **On Site / Punches** (the board:
   who's on site now, with clock-in photos; recent punches with photo

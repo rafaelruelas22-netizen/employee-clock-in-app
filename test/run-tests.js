@@ -1593,7 +1593,7 @@ async function main() {
     check('app.js: flow cancel/back discard the held photo and restore the plain Clock In tab', appJs.includes('function cancelTagFlow') && appJs.includes('tagFlow = null') && appJs.includes('data-flow-cancel'));
     check('app.js: without a tag the normal Clock In punch card is untouched', appJs.includes('tagFlow ? tagFlowHtml(tagFlow)') && appJs.includes('id="punchCard"') && appJs.includes('data-punch'));
     check('app.js: tag events register the tap server-side (both the ?tag= load and the in-page scan)', (appJs.match(/api\('\/api\/tag-tap'/g) || []).length >= 2);
-    check('app.js: punch card shows the tap hint at tagged sites + the done screen repeats it', appJs.includes('tagTapNote') && appJs.includes('tagTapDone') && appJs.includes('site.tagId ?'));
+    check('app.js: punch card shows the tap hint at tagged sites for tap-gated sessions + the done screen repeats it', appJs.includes('tagTapNote') && appJs.includes('tagTapDone') && appJs.includes('site.tagId && me.employee.tagTapRequired'));
     check('app.js: a tag_tap_required refusal surfaces the in-page scan action', appJs.includes("e.code === 'tag_tap_required'") && appJs.includes('punchScanBtn'));
     // The flow's exact server contract over a PIN session — the path an
     // unlinked phone takes after logging in with a tag still pending:
@@ -1617,9 +1617,11 @@ async function main() {
     check('flow contract: session clock-out succeeds, status back to off', r.status === 200 && r.data.status === 'off', JSON.stringify(r.data));
 
     console.log('\n— Tag tap required for clock-in / clock-out —');
-    // A fresh employee + a second tagged site + an untagged site, all at
-    // the Oakwood center coordinates so INSIDE is in-fence everywhere.
-    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Tap Worker' } });
+    // A fresh JANITORIAL employee + a second tagged site + an untagged
+    // site, all at the Oakwood center coordinates so INSIDE is in-fence
+    // everywhere. The tap gate binds Janitorial sessions (the GC side
+    // of the team rule is exercised in its own block right after).
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Tap Worker', team: 'janitorial' } });
     const tapEmp = r.data.employee;
     r = await req(`/api/manager/employees/${tapEmp.id}/link`, { cookie: mc });
     r = await req('/api/bind', { method: 'POST', body: { token: new URL(r.data.link).searchParams.get('me') } });
@@ -1637,7 +1639,7 @@ async function main() {
     r = await ttap('NO-SUCH-TAG');
     check('tag-tap with an unknown tag → 404', r.status === 404, JSON.stringify(r.data));
     r = await tpunch({ type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG });
-    check('clock-in at a tagged site WITHOUT a tap → 403 tag_tap_required', r.status === 403 && r.data.code === 'tag_tap_required' && /Tap the site's NFC tag/.test(r.data.error), JSON.stringify(r.data));
+    check('JANITORIAL clock-in at a tagged site WITHOUT a tap → 403 tag_tap_required', r.status === 403 && r.data.code === 'tag_tap_required' && /Tap the site's NFC tag/.test(r.data.error), JSON.stringify(r.data));
     r = await ttap(oakwood.tagId);
     check('tag-tap registers and returns the resolved site', r.status === 200 && r.data.site.id === oakwood.id, JSON.stringify(r.data));
     r = await tpunch({ type: 'in', siteId: oakwood.id, ...OUTSIDE, photo: JPEG });
@@ -1662,7 +1664,7 @@ async function main() {
     await ttap('TAG-B-001');
     r = await tpunch({ type: 'out', siteId: siteB2.id, ...INSIDE, photo: JPEG });
     check('site B clock-out succeeds with its own fresh tap', r.status === 200, JSON.stringify(r.data));
-    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Tap Worker Two' } });
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Tap Worker Two', team: 'janitorial' } });
     const tapEmp2 = r.data.employee;
     r = await req(`/api/manager/employees/${tapEmp2.id}/link`, { cookie: mc });
     r = await req('/api/bind', { method: 'POST', body: { token: new URL(r.data.link).searchParams.get('me') } });
@@ -1684,12 +1686,41 @@ async function main() {
     r = await req('/api/manager/clock-out', { method: 'POST', cookie: mc, body: { employeeId: tapEmp.id, ts: Date.now() - 3500000 } });
     check('manager clock-out at a tagged site needs no tap (exempt)', r.status === 200, JSON.stringify(r.data));
 
+    console.log('\n— Tag tap team rule: GC exempt, Janitorial gated —');
+    // The flag the client uses to gate its tap messaging — a boolean,
+    // never a team name.
+    r = await req('/api/me', { device: tapDevice });
+    check('janitorial /api/me carries tagTapRequired: true', r.status === 200 && r.data.employee.tagTapRequired === true, JSON.stringify(r.data.employee));
+    check('…and still no team name on the employee payload', !('team' in r.data.employee));
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'GC NoTap Worker' } });
+    const gcTapEmp = r.data.employee;
+    r = await req(`/api/manager/employees/${gcTapEmp.id}/link`, { cookie: mc });
+    r = await req('/api/bind', { method: 'POST', body: { token: new URL(r.data.link).searchParams.get('me') } });
+    const gcTapDevice = r.data.deviceToken;
+    r = await req('/api/me', { device: gcTapDevice });
+    check('GC /api/me carries tagTapRequired: false', r.status === 200 && r.data.employee.tagTapRequired === false, JSON.stringify(r.data.employee));
+    r = await req('/api/punch', { method: 'POST', device: gcTapDevice, body: { type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG } });
+    check('GC clock-in at a TAGGED site with NO tap succeeds (photo + fence only)', r.status === 200 && r.data.punch.employeeId === gcTapEmp.id, JSON.stringify(r.data));
+    check('the punch records its GPS coordinates + distance for the manager views', r.data.punch.lat === INSIDE.lat && r.data.punch.lng === INSIDE.lng && typeof r.data.punch.distanceFt === 'number', JSON.stringify(r.data.punch));
+    r = await req('/api/punch', { method: 'POST', device: gcTapDevice, body: { type: 'out', siteId: oakwood.id, ...OUTSIDE, photo: JPEG } });
+    check('GC clock-out OUTSIDE the fence is still refused (geofence applies to everyone)', r.status === 403 && /Outside the geofence/.test(r.data.error), JSON.stringify(r.data));
+    r = await req('/api/punch', { method: 'POST', device: gcTapDevice, body: { type: 'out', siteId: oakwood.id, ...INSIDE, photo: JPEG } });
+    check('GC clock-out at a tagged site with NO tap succeeds', r.status === 200 && r.data.status === 'off', JSON.stringify(r.data));
+    // Manager side: the Pay Period day drill-down payload carries the
+    // punch's GPS + distance (the Board uses the same pubPunch shape).
+    const todayLa = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
+    r = await req(`/api/manager/day-detail?employeeId=${gcTapEmp.id}&date=${todayLa}`, { cookie: mc });
+    const ddPunch = (r.data.shifts || []).flatMap((g) => g.punches).find((p) => p.type === 'in');
+    check('manager day-detail punch payload carries lat/lng + distanceFt', !!ddPunch && ddPunch.lat === INSIDE.lat && ddPunch.lng === INSIDE.lng && typeof ddPunch.distanceFt === 'number', JSON.stringify(ddPunch));
+    check('app.js: manager punch rows render coordinates + "ft from site" (punchLocText in both views)', appJs.includes('punchLocText') && appJs.includes('ft from site') && (appJs.match(/punchLocText\(p\)/g) || []).length >= 2);
+    check('app.js: the tap note renders only for tap-gated sessions (tagTapRequired)', appJs.includes('me.employee.tagTapRequired') && appJs.includes('site.tagId && me.employee.tagTapRequired'));
+
     console.log('\n— Tag tap expiry (seeded server, 6-minute-old tap) —');
     const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
     const oldDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clockin-oldtap-'));
     fs.writeFileSync(path.join(oldDir, 'db.json'), JSON.stringify({
       nextId: 100, seq: 0, managerPasswordHash: null,
-      employees: [{ id: 1, name: 'Old Tap', role: '', team: 'gc', active: true, pinHash: null, linkToken: 'seeded', deviceTokens: [{ hash: sha256('old-device-token'), createdAt: Date.now() }], lang: 'en' }],
+      employees: [{ id: 1, name: 'Old Tap', role: '', team: 'janitorial', active: true, pinHash: null, linkToken: 'seeded', deviceTokens: [{ hash: sha256('old-device-token'), createdAt: Date.now() }], lang: 'en' }],
       customers: [],
       sites: [{ id: 1, name: 'Old Tagged', address: '', lat: INSIDE.lat, lng: INSIDE.lng, radiusFt: 500, tagId: 'OLD-TAG', active: true, customerId: null }],
       punches: [], shifts: [], attempts: [], reports: [], workOrders: [], jobSessions: [], receipts: [], woPhotos: [], drafts: [], history: [],
@@ -1757,7 +1788,7 @@ async function main() {
     // Mint a GC-mode field session.
     r = await req('/api/manager/field-session', { method: 'POST', cookie: mc, body: { mode: 'gc' } });
     const fieldCookie = (r.headers.get('set-cookie') || '').split(';')[0];
-    check('GC field session minted (emp= cookie, mode in payload)', r.status === 200 && fieldCookie.startsWith('emp=') && r.data.mode === 'gc' && r.data.employee.fieldMode === 'gc' && r.data.employee.canWorkOrders === true, JSON.stringify(r.data));
+    check('GC field session minted (emp= cookie, mode in payload)', r.status === 200 && fieldCookie.startsWith('emp=') && r.data.mode === 'gc' && r.data.employee.fieldMode === 'gc' && r.data.employee.canWorkOrders === true && r.data.employee.tagTapRequired === false, JSON.stringify(r.data));
     r = await req('/api/employee/session', { cookie: fieldCookie });
     check('field session reads back via /api/employee/session with its mode', r.status === 200 && r.data.authed === true && r.data.employee.fieldMode === 'gc');
     r = await req('/api/me', { cookie: fieldCookie });
@@ -1765,18 +1796,16 @@ async function main() {
     // Entering field mode is history-logged.
     r = await req('/api/manager/history?entityType=manager', { cookie: mc });
     check('field_session_started is history-logged with the mode', r.data.history.some((h) => h.action === 'field_session_started' && h.entityId === fieldEmp.id && h.changes && h.changes.mode && h.changes.mode.to === 'gc'), JSON.stringify(r.data.history.slice(0, 3)));
-    // Punches under the REAL rules: tap + photo + fence at Oakwood.
+    // Punches under the REAL rules: photo + fence at Oakwood. GC mode
+    // needs NO tag tap (the tap binds Janitorial sessions only — the
+    // janitor-mode punches below stay tap-gated).
     r = await req('/api/punch', { method: 'POST', cookie: fieldCookie, body: { siteId: oakwood.id, type: 'in', photo: JPEG, ...INSIDE } });
-    check('field clock-in without a tag tap → 403 tag_tap_required (real rules)', r.status === 403 && r.data.code === 'tag_tap_required', JSON.stringify(r.data));
-    await req('/api/tag-tap', { method: 'POST', cookie: fieldCookie, body: { tag: oakwood.tagId } });
-    r = await req('/api/punch', { method: 'POST', cookie: fieldCookie, body: { siteId: oakwood.id, type: 'in', photo: JPEG, ...INSIDE } });
-    check('field clock-in with tap + photo + fence succeeds', r.status === 200 && r.data.punch.employeeId === fieldEmp.id, JSON.stringify(r.data));
+    check('GC-mode field clock-in with NO tag tap succeeds (photo + fence only)', r.status === 200 && r.data.punch.employeeId === fieldEmp.id, JSON.stringify(r.data));
     check('field punch is a NORMAL employee punch (managerEntry false, no override)', r.data.punch.managerEntry === false);
     r = await req('/api/punch', { method: 'POST', cookie: fieldCookie, body: { siteId: oakwood.id, type: 'out', ...INSIDE } });
     check('field clock-out without a photo refused (rules enforced)', r.status === 400);
-    await req('/api/tag-tap', { method: 'POST', cookie: fieldCookie, body: { tag: oakwood.tagId } });
     r = await req('/api/punch', { method: 'POST', cookie: fieldCookie, body: { siteId: oakwood.id, type: 'out', photo: JPEG, ...INSIDE } });
-    check('field clock-out succeeds', r.status === 200 && r.data.status === 'off');
+    check('GC-mode field clock-out with NO tag tap succeeds', r.status === 200 && r.data.status === 'off');
     // Reports file fine in field mode.
     r = await req('/api/reports', { method: 'POST', cookie: fieldCookie, body: { siteId: oakwood.id, title: 'Field report from the boss', body: 'Filed from field mode.', photos: [] } });
     check('field session can file a field report', r.status === 200 && r.data.report.employeeId === fieldEmp.id, JSON.stringify(r.data));
@@ -1797,7 +1826,7 @@ async function main() {
     // and everything lands on the same single record.
     r = await req('/api/manager/field-session', { method: 'POST', cookie: mc, body: { mode: 'janitor' } });
     const janFieldCookie = (r.headers.get('set-cookie') || '').split(';')[0];
-    check('janitor field session minted (mode in payload)', r.status === 200 && janFieldCookie.startsWith('emp=') && r.data.employee.fieldMode === 'janitor' && r.data.employee.canWorkOrders === false, JSON.stringify(r.data));
+    check('janitor field session minted (mode in payload)', r.status === 200 && janFieldCookie.startsWith('emp=') && r.data.employee.fieldMode === 'janitor' && r.data.employee.canWorkOrders === false && r.data.employee.tagTapRequired === true, JSON.stringify(r.data));
     r = await req('/api/me', { cookie: janFieldCookie });
     check('janitor-mode /api/me: SAME record, canWorkOrders false', r.status === 200 && r.data.employee.id === fieldEmp.id && r.data.employee.canWorkOrders === false && r.data.employee.fieldMode === 'janitor');
     r = await req('/api/me/work-orders', { cookie: janFieldCookie });
@@ -1808,6 +1837,8 @@ async function main() {
     check('janitor-mode WO job-in → 403', r.status === 403);
     r = await req('/api/me/drafts', { cookie: janFieldCookie });
     check('janitor-mode drafts show no WO drafts', r.status === 200 && r.data.drafts.every((d) => d.workOrderId == null));
+    r = await req('/api/punch', { method: 'POST', cookie: janFieldCookie, body: { siteId: oakwood.id, type: 'in', photo: JPEG, ...INSIDE } });
+    check('janitor-mode clock-in without a tag tap → 403 tag_tap_required (the MODE is tap-gated)', r.status === 403 && r.data.code === 'tag_tap_required', JSON.stringify(r.data));
     await req('/api/tag-tap', { method: 'POST', cookie: janFieldCookie, body: { tag: oakwood.tagId } });
     r = await req('/api/punch', { method: 'POST', cookie: janFieldCookie, body: { siteId: oakwood.id, type: 'in', photo: JPEG, ...INSIDE } });
     check('janitor-mode punch works and lands on the SAME record', r.status === 200 && r.data.punch.employeeId === fieldEmp.id && r.data.punch.managerEntry === false, JSON.stringify(r.data));

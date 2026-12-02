@@ -278,7 +278,7 @@ function drawEmployee() {
     <div class="card" id="punchCard">
       ${(NEXT[me.status] || []).map(([ty, key]) => `<button class="big" data-punch="${ty}">${t(key)}</button>`).join('')}
       <p class="muted">${t('photoNote')}</p>
-      ${site && site.tagId ? `<p class="muted">${t('tagTapNote')}</p>` : ''}
+      ${site && site.tagId && me.employee.tagTapRequired ? `<p class="muted">${t('tagTapNote')}</p>` : ''}
       <div id="photoBox"></div>
     </div>`}
     <div class="card"><h3>${t('todaysPunches')}</h3>
@@ -428,7 +428,7 @@ function tagFlowHtml(f) {
       <div style="font-size:44px">✅</div>
       <h2 style="margin:8px 0">${t(TYPE_LABEL[f.type])} — ${esc(f.siteName)}</h2>
       <p class="muted">${fmtTime(f.doneTs)}</p>
-      <p class="muted">${t('tagTapDone')}</p>
+      ${me.employee.tagTapRequired ? `<p class="muted">${t('tagTapDone')}</p>` : ''}
       <button class="big" data-flow-done="1">${t('doneBtn')}</button></div>`;
   }
   const head = `<div class="card" id="tagFlowCard">
@@ -1033,6 +1033,11 @@ const PUNCH_TYPE_LABEL = { in: 'Clock in', out: 'Clock out', lunch_start: 'Lunch
 function correctionPills(p) {
   return `${p.managerEntry ? '<br><span class="pill">MANAGER OVERRIDE — no photo</span>' : ''}${p.editedByManager ? '<br><span class="pill">Manager correction</span>' : ''}`;
 }
+// Manager-facing punch location: the phone's recorded GPS coordinates
+// plus the distance from the site centre — " · 37.8901, -122.1491 ·
+// 120 ft from site". Empty for punches with no recorded location
+// (manager-entered punches, records from before GPS was stored).
+const punchLocText = (p) => `${p.lat != null && p.lng != null ? ` · ${p.lat.toFixed(4)}, ${p.lng.toFixed(4)}` : ''}${p.distanceFt != null ? ` · ${p.distanceFt} ft from site` : ''}`;
 const toLocalInput = (ts) => new Date(ts - new Date(ts).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 // Full punch editor (employee, site, type, date & time, note + delete),
 // rendered into `box`. Calls onDone() after a successful save/delete.
@@ -1105,7 +1110,7 @@ async function drawBoard() {
       ${board.recent.map((p) => `<div class="row">
         ${p.photoUrl ? `<img class="thumb" src="${p.photoUrl}" onclick="enlarge('${p.photoUrl}')">` : '<span class="thumb muted" title="No photo">🚫</span>'}
         <div><strong>${esc(p.employeeName)}</strong> — ${esc(p.type.replace('_', ' '))}<br>
-        <span class="muted">${fmtDT(p.ts)} · ${esc(p.siteName)}${p.distanceFt != null ? ` · ${p.distanceFt} ft ${p.withinFence ? '(inside)' : '(OUTSIDE)'}` : ''}</span>
+        <span class="muted">${fmtDT(p.ts)} · ${esc(p.siteName)}${punchLocText(p)}${p.distanceFt != null ? (p.withinFence ? ' (inside)' : ' (OUTSIDE)') : ''}</span>
         ${correctionPills(p)}${p.note ? `<br><span class="muted">${esc(p.note)}</span>` : ''}</div>
         <div class="fix"><button class="small secondary" data-editpunch="${p.id}">Edit</button></div></div>
         <div id="edit-${p.id}"></div>`).join('') || '<p class="muted">No punches yet.</p>'}
@@ -1702,7 +1707,7 @@ async function drawPayPeriodDay(empId, date, emps, sts) {
       ${g.punches.map((p) => `<div class="row">
         ${p.photoUrl ? `<img class="thumb" src="${p.photoUrl}" onclick="enlarge('${p.photoUrl}')">` : '<span class="thumb muted" title="No photo">🚫</span>'}
         <div><strong>${esc(PUNCH_TYPE_LABEL[p.type] || p.type)}</strong><br>
-        <span class="muted">${fmtDT(p.ts)} · ${esc(p.siteName)}</span>${correctionPills(p)}${p.note ? `<br><span class="muted">${esc(p.note)}</span>` : ''}</div>
+        <span class="muted">${fmtDT(p.ts)} · ${esc(p.siteName)}${punchLocText(p)}</span>${correctionPills(p)}${p.note ? `<br><span class="muted">${esc(p.note)}</span>` : ''}</div>
         <div class="fix"><button class="small secondary" data-edp="${p.id}">Edit</button></div></div>
         <div data-edbox="${p.id}"></div>`).join('')}
       </div>`).join('') : '<p class="muted">No punches found for this day.</p>'}

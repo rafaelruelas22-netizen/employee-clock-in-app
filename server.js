@@ -111,6 +111,12 @@ const fieldModeOf = (req) => { const s = sessionRecord(req); return s && s.field
 // is always blocked, and so is a field session in janitor mode (even
 // when the field profile's record is GC team — the mode is the point).
 const woBlocked = (req, emp) => isJanitorial(emp) || fieldModeOf(req) === 'janitor';
+// Tag-tap gate for clock-in / clock-out at tagged sites: the fresh
+// tap requirement binds ONLY Janitorial sessions — a Janitorial-team
+// employee, or a field-work session in janitor mode. GC sessions
+// (GC team, or Rafael in GC mode) punch with photo + in-fence GPS
+// only; the geofence itself applies to everyone, tap or not.
+const tapRequiredFor = (req, emp) => isJanitorial(emp) || fieldModeOf(req) === 'janitor';
 // PIN login lockout: after 5 consecutive wrong PINs for one employee,
 // PIN login for that employee locks for 5 minutes.
 const pinLoginFails = new Map(); // employeeId -> {count, lockedUntil}
@@ -170,8 +176,11 @@ const pubEmployeeSelf = (e, canWorkOrders) => ({ id: e.id, name: e.name, role: e
 // the team-derived shape with no fieldMode key at all.
 function selfPayloadFor(req, e) {
   const mode = fieldModeOf(req);
-  if (!mode) return pubEmployeeSelf(e);
-  return { ...pubEmployeeSelf(e, mode === 'gc'), fieldMode: mode };
+  const base = mode ? { ...pubEmployeeSelf(e, mode === 'gc'), fieldMode: mode } : pubEmployeeSelf(e);
+  // Whether THIS session must tap the site tag to clock in/out
+  // (Janitorial sessions only — see tapRequiredFor). A boolean, never
+  // a team name: employees still see no team names anywhere.
+  return { ...base, tagTapRequired: isJanitorial(e) || mode === 'janitor' };
 }
 // Sites carry their customer's NAME for display (employee payloads
 // included) — never the customer's contact details, which stay
@@ -215,11 +224,15 @@ function mePayloadFor(emp, opts = {}) {
   };
 }
 
-function addPunch({ employeeId, siteId, type, ts, note, photoFile, distanceFt, withinFence, managerEntry }) {
+function addPunch({ employeeId, siteId, type, ts, note, photoFile, distanceFt, withinFence, managerEntry, lat, lng }) {
   const p = {
     id: store.id(), seq: store.nextSeq(), employeeId, siteId, type,
     ts, note: note || '', photoFile: photoFile || null,
     distanceFt: distanceFt ?? null, withinFence: withinFence ?? null,
+    // The phone's GPS at punch time (null on manager-entered punches,
+    // which have no device location) — the manager views show it next
+    // to the distance so he can see where each punch came from.
+    lat: typeof lat === 'number' ? lat : null, lng: typeof lng === 'number' ? lng : null,
     managerEntry: !!managerEntry, createdAt: Date.now(),
   };
   db.punches.push(p);
@@ -230,6 +243,7 @@ const PUNCH_TYPES = ['in', 'out', 'lunch_start', 'lunch_end', 'break_start', 'br
 const punchSnapshot = (p) => ({
   id: p.id, seq: p.seq, employeeId: p.employeeId, siteId: p.siteId, type: p.type, ts: p.ts,
   note: p.note, photoFile: p.photoFile, managerEntry: !!p.managerEntry,
+  lat: p.lat ?? null, lng: p.lng ?? null, distanceFt: p.distanceFt ?? null,
   editedByManager: !!p.editedByManager, editedAt: p.editedAt || null,
 });
 const punchTitle = (p) => {
@@ -1139,8 +1153,11 @@ async function handle(req, res) {
       // punches never need a tap, and neither do untagged sites.
       // Manager-entered punches never pass through this endpoint
       // (they use /api/manager/*), so they are exempt by construction.
+      // TEAM RULE: the tap binds Janitorial sessions only (tapRequired
+      // For) — GC sessions punch at tagged sites with photo + in-fence
+      // GPS alone. The fence above applies to everyone either way.
       let freshTap = null;
-      if ((b.type === 'in' || b.type === 'out') && site.tagId) {
+      if ((b.type === 'in' || b.type === 'out') && site.tagId && tapRequiredFor(req, emp)) {
         const cutoff = Date.now() - TAG_TAP_WINDOW_MS;
         freshTap = (Array.isArray(db.tagTaps) ? db.tagTaps : [])
           .filter((t) => t.employeeId === emp.id && t.siteId === site.id && !t.usedAt && t.at >= cutoff)
@@ -1155,6 +1172,7 @@ async function handle(req, res) {
       const punch = addPunch({
         employeeId: emp.id, siteId: site.id, type: b.type, ts: Date.now(),
         note: '', photoFile: null, distanceFt: dist, withinFence: true, managerEntry: false,
+        lat: b.lat, lng: b.lng,
       });
       const photoFile = savePhoto(punch.id, String(b.photo).replace(/^data:image\/\w+;base64,/, ''));
       if (!photoFile) { db.punches = db.punches.filter((x) => x.id !== punch.id); store.save(); return err(res, 400, "That photo couldn't be read — please retake it."); }
@@ -1573,7 +1591,7 @@ async function handle(req, res) {
       employeeSessions.set(tok, { employeeId: emp.id, expiresAt: Date.now() + 12 * 3600000, fieldMode: b.mode });
       logHistory({ ...mgrActor, entityType: 'manager', entityId: emp.id, entityTitle: emp.name, action: 'field_session_started', changes: { mode: { from: null, to: b.mode } } });
       store.save();
-      return send(res, 200, { employee: { ...pubEmployeeSelf(emp, b.mode === 'gc'), fieldMode: b.mode }, mode: b.mode }, { 'Set-Cookie': `emp=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=43200` });
+      return send(res, 200, { employee: { ...pubEmployeeSelf(emp, b.mode === 'gc'), fieldMode: b.mode, tagTapRequired: isJanitorial(emp) || b.mode === 'janitor' }, mode: b.mode }, { 'Set-Cookie': `emp=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=43200` });
     }
     // employees
     if (p === '/api/manager/employees' && method === 'GET') return ok(res, { employees: db.employees.map(pubEmployee) });
