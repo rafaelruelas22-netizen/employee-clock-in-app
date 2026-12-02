@@ -179,7 +179,7 @@ const pubEmployee = (e) => ({ id: e.id, name: e.name, role: e.role || '', team: 
 // needs to decide whether to render the Work Orders tab. Team
 // enforcement stays server-side (isJanitorial above) regardless of
 // what any client does with the flag. Manager endpoints keep using
-// pubEmployee, which does carry the team for Setup → Crew.
+// pubEmployee, which does carry the team for the manager Team tab.
 const pubEmployeeSelf = (e, canWorkOrders) => ({ id: e.id, name: e.name, role: e.role || '', active: e.active, hasPin: !!e.pinHash, lang: e.lang || 'en', canWorkOrders: canWorkOrders !== undefined ? canWorkOrders : !isJanitorial(e) });
 // The employee payload for THIS request. A field-work session reports
 // canWorkOrders from its MODE (GC mode -> work orders shown, janitor

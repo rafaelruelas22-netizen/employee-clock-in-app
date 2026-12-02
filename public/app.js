@@ -918,8 +918,8 @@ async function renderManagerGate() {
 let mgrUnreviewed = 0; // unreviewed field-report count, shown on the Reports tab label
 function reportsTabLabel() { return mgrUnreviewed > 0 ? `Reports (${mgrUnreviewed})` : 'Reports'; }
 function tabs() {
-  const labels = { board: 'On Site / Punches', workorders: 'Work Orders', reports: reportsTabLabel(), customers: 'Customers', payperiod: 'Pay Period', schedule: 'Schedule', fieldgc: 'Work as GC', fieldjanitor: 'Work as Janitor', setup: 'Setup' };
-  return `<div class="tabs">${['board', 'workorders', 'reports', 'customers', 'payperiod', 'schedule', 'fieldgc', 'fieldjanitor', 'setup'].map((t) => `<button data-tab="${t}" class="${mgrTab === t ? 'on' : ''}">${labels[t]}</button>`).join('')}</div>`;
+  const labels = { board: 'On Site / Punches', workorders: 'Work Orders', reports: reportsTabLabel(), customers: 'Customers', team: 'Team', payperiod: 'Pay Period', schedule: 'Schedule', fieldgc: 'Work as GC', fieldjanitor: 'Work as Janitor', setup: 'Setup' };
+  return `<div class="tabs">${['board', 'workorders', 'reports', 'customers', 'team', 'payperiod', 'schedule', 'fieldgc', 'fieldjanitor', 'setup'].map((t) => `<button data-tab="${t}" class="${mgrTab === t ? 'on' : ''}">${labels[t]}</button>`).join('')}</div>`;
 }
 // Display label for a site that belongs to a customer: "Customer — Site".
 const siteLabel = (s) => (s && s.customerName ? `${s.customerName} — ${s.name}` : (s ? s.name : ''));
@@ -933,7 +933,7 @@ async function renderManager() {
   if (mgrTab !== 'fieldgc' && mgrTab !== 'fieldjanitor') fieldMode = null; // leaving the field tabs ends field rendering (the session itself can be reused on return)
   app.innerHTML = tabs() + '<div id="mgrBody"><p class="muted">Loading…</p></div>';
   app.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { mgrTab = b.dataset.tab; renderManager(); }; });
-  ({ board: drawBoard, workorders: drawWorkOrders, reports: drawReports, customers: drawCustomers, payperiod: drawPayPeriod, schedule: drawSchedule, fieldgc: () => enterFieldTab('gc'), fieldjanitor: () => enterFieldTab('janitor'), setup: drawSetup })[mgrTab]();
+  ({ board: drawBoard, workorders: drawWorkOrders, reports: drawReports, customers: drawCustomers, team: drawTeam, payperiod: drawPayPeriod, schedule: drawSchedule, fieldgc: () => enterFieldTab('gc'), fieldjanitor: () => enterFieldTab('janitor'), setup: drawSetup })[mgrTab]();
   // Keep the Reports tab label's unreviewed count fresh in the background.
   api('/api/manager/reports').then((r) => {
     if (r.unreviewedCount !== mgrUnreviewed) {
@@ -952,7 +952,7 @@ async function renderManager() {
 // orders stay blocked for it even in GC mode.
 function fieldProfileWarning(emp) {
   return emp && emp.team === 'janitorial'
-    ? `<p class="err">Heads up: ${esc(emp.name)} is on the Janitorial team — work orders will stay blocked for this record (even in GC mode) until you change its team in Setup → Crew.</p>` : '';
+    ? `<p class="err">Heads up: ${esc(emp.name)} is on the Janitorial team — work orders will stay blocked for this record (even in GC mode) until you change its team in the Team tab.</p>` : '';
 }
 // The Setup → Field work profile card: his name, and nothing else.
 // If the field pointer somehow sits on someone else's record (from
@@ -1013,7 +1013,7 @@ async function enterFieldTab(mode) {
     // the team warning below reflects the real record.
     try { prof = await api('/api/manager/field-profile'); } catch {}
   }
-  if (prof.fieldEmployee && prof.fieldEmployee.team === 'janitorial') toast(`Heads up: ${prof.fieldEmployee.name} is on the Janitorial team — work orders stay blocked for this record (even in GC mode) until you change its team in Setup → Crew.`, 7000);
+  if (prof.fieldEmployee && prof.fieldEmployee.team === 'janitorial') toast(`Heads up: ${prof.fieldEmployee.name} is on the Janitorial team — work orders stay blocked for this record (even in GC mode) until you change its team in the Team tab.`, 7000);
   fieldMode = mode;
   sessionMode = true;
   empTab = 'clockin';
@@ -1783,11 +1783,15 @@ async function drawSchedule() {
   }; });
 }
 
-async function drawSetup() {
+// ---------------- manager: team (crew) ----------------
+// All crew management lives in this tab (moved out of Setup): the
+// employee list, Add employee, Edit (name, PIN set/clear, GC /
+// Janitorial team), activate/deactivate, the Show PIN reveal, and
+// the personal-link actions. Same endpoints and behavior as ever —
+// this is a UI relocation only.
+async function drawTeam() {
   const body = $('#mgrBody');
-  const [emps, sts, cfg, custs, mset, fprof] = await Promise.all([api('/api/manager/employees'), api('/api/manager/sites'), api('/api/config'), api('/api/manager/customers'), api('/api/manager/settings'), api('/api/manager/field-profile')]);
-  const base = cfg.publicBaseUrl || location.origin;
-  const custOpts = (sel) => `<option value="" ${!sel ? 'selected' : ''}>No customer</option>` + custs.customers.map((c) => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}${c.active ? '' : ' (inactive)'}</option>`).join('');
+  const emps = await api('/api/manager/employees');
   body.innerHTML = `
     <div class="card"><h3>Crew</h3>
       ${emps.employees.map((e) => `<div class="row"><div><strong>${esc(e.name)}</strong> ${e.role ? '· ' + esc(e.role) : ''} <span class="pill">${e.team === 'janitorial' ? 'Janitorial team' : 'GC team'}</span> ${e.hasPin ? '· PIN set' : ''} ${e.active ? '' : '· <span class="err">inactive</span>'}<br>
@@ -1799,7 +1803,48 @@ async function drawSetup() {
       <label>Team</label><select id="neTeam"><option value="gc">GC team</option><option value="janitorial">Janitorial team</option></select>
       <p class="muted">GC team gets everything, including work orders. Janitorial team gets clock-in, schedule, hours and field reports — no work orders at all.</p>
       <p class="muted">Set a PIN so the employee can also log in from any phone with the Employee tab.</p>
-      <button id="neAdd">Add employee</button></div>
+      <button id="neAdd">Add employee</button></div>`;
+  $('#neAdd').onclick = async () => { try { await api('/api/manager/employees', { method: 'POST', body: { name: $('#neName').value, role: $('#neRole').value, pin: $('#nePin').value || undefined, team: $('#neTeam').value } }); drawTeam(); } catch (e) { toast(e.message, 6000); } };
+  body.querySelectorAll('[data-link]').forEach((b) => { b.onclick = async () => {
+    const r = await api('/api/manager/employees/' + b.dataset.link + '/link');
+    const el = $('#link-' + b.dataset.link);
+    el.innerHTML = `Personal link (single-use — text it to the employee):<br><strong>${esc(r.link)}</strong> `;
+    const cp = document.createElement('button'); cp.className = 'small secondary'; cp.textContent = 'Copy';
+    cp.onclick = async () => { try { await navigator.clipboard.writeText(r.link); toast('Personal link copied ✓'); } catch { toast('Copy it by hand from the screen.', 5000); } };
+    const rs = document.createElement('button'); rs.className = 'small secondary'; rs.textContent = 'New link (kills old)';
+    rs.onclick = async () => { await api('/api/manager/employees/' + b.dataset.link + '/link/reset', { method: 'POST' }); toast('New link issued — tap Show personal link again.'); el.textContent = ''; };
+    el.append(cp, ' ', rs);
+  }; });
+  body.querySelectorAll('[data-showpin]').forEach((b) => { b.onclick = async () => {
+    const el = $('#pin-' + b.dataset.showpin);
+    if (el.dataset.shown) { el.textContent = ''; delete el.dataset.shown; b.textContent = 'Show PIN'; return; }
+    try {
+      const r = await api('/api/manager/employees/' + b.dataset.showpin + '/pin');
+      if (r.viewable) { el.innerHTML = `<br>PIN: <strong>${esc(r.pin)}</strong>`; el.dataset.shown = '1'; b.textContent = 'Hide PIN'; }
+      else el.innerHTML = '<br>PIN not viewable (set before this update) — set a new PIN to make it viewable.';
+    } catch (e) { toast(e.message, 6000); }
+  }; });
+  body.querySelectorAll('[data-editemp]').forEach((b) => { b.onclick = () => {
+    const e = emps.employees.find((x) => x.id === Number(b.dataset.editemp));
+    const box = $('#empedit-' + e.id);
+    box.innerHTML = `<div class="card"><label>Name</label><input id="eeName" value="${esc(e.name)}">
+      <label>Role</label><input id="eeRole" value="${esc(e.role)}">
+      <label>Team</label><select id="eeTeam"><option value="gc" ${e.team !== 'janitorial' ? 'selected' : ''}>GC team</option><option value="janitorial" ${e.team === 'janitorial' ? 'selected' : ''}>Janitorial team</option></select>
+      <p class="muted">Switching to Janitorial removes work-order access right away; their past job time and receipts stay on the work orders.</p>
+      <label>New PIN (blank = keep${e.hasPin ? ', current PIN is set' : ''})</label><input id="eePin" inputmode="numeric">
+      <label class="row"><input type="checkbox" id="eeClear" style="width:auto"> Remove PIN</label>
+      <label class="row"><input type="checkbox" id="eeActive" style="width:auto" ${e.active ? 'checked' : ''}> Active</label>
+      <button id="eeSave">Save</button></div>`;
+    $('#eeSave').onclick = async () => { await api('/api/manager/employees/' + e.id, { method: 'PUT', body: { name: $('#eeName').value, role: $('#eeRole').value, team: $('#eeTeam').value, pin: $('#eePin').value || undefined, clearPin: $('#eeClear').checked, active: $('#eeActive').checked } }); toast('Employee updated ✓ — applies everywhere'); drawTeam(); };
+  }; });
+}
+
+async function drawSetup() {
+  const body = $('#mgrBody');
+  const [sts, cfg, custs, mset, fprof] = await Promise.all([api('/api/manager/sites'), api('/api/config'), api('/api/manager/customers'), api('/api/manager/settings'), api('/api/manager/field-profile')]);
+  const base = cfg.publicBaseUrl || location.origin;
+  const custOpts = (sel) => `<option value="" ${!sel ? 'selected' : ''}>No customer</option>` + custs.customers.map((c) => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}${c.active ? '' : ' (inactive)'}</option>`).join('');
+  body.innerHTML = `
     <div class="card"><h3>Job sites & NFC tags</h3>
       <p class="muted">How the tags work: entering a Tag ID here does <strong>not</strong> program the tag.
       Tap <strong>Copy site link</strong>, then in the free NFC Tools app: Write → Add a record → URL/URI → paste → Write → hold the tag to your phone.
@@ -1847,42 +1892,9 @@ async function drawSetup() {
     } catch (e) { errEl.textContent = e.message; }
   };
   $('#wwSave').onclick = async () => { try { await api('/api/manager/settings', { method: 'PUT', body: { workweekStart: Number($('#wwStart').value) } }); toast('Workweek start saved ✓ — pay periods recalculated'); } catch (e) { toast(e.message, 6000); } };
-  $('#neAdd').onclick = async () => { try { await api('/api/manager/employees', { method: 'POST', body: { name: $('#neName').value, role: $('#neRole').value, pin: $('#nePin').value || undefined, team: $('#neTeam').value } }); drawSetup(); } catch (e) { toast(e.message, 6000); } };
   $('#nsHere').onclick = () => navigator.geolocation.getCurrentPosition((pos) => { $('#nsLat').value = pos.coords.latitude.toFixed(6); $('#nsLng').value = pos.coords.longitude.toFixed(6); }, (e) => toast('GPS failed: ' + e.message));
   $('#nsAdd').onclick = async () => { try { await api('/api/manager/sites', { method: 'POST', body: { name: $('#nsName').value, address: $('#nsAddr').value, lat: Number($('#nsLat').value), lng: Number($('#nsLng').value), radiusFt: Number($('#nsRad').value), tagId: $('#nsTag').value, customerId: $('#nsCust').value ? Number($('#nsCust').value) : null } }); drawSetup(); } catch (e) { toast(e.message, 6000); } };
   body.querySelectorAll('[data-copysite]').forEach((b) => { b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.link); toast('Site link copied ✓'); } catch { toast('Copy blocked — the link is shown above; copy it by hand.', 6000); } }; });
-  body.querySelectorAll('[data-link]').forEach((b) => { b.onclick = async () => {
-    const r = await api('/api/manager/employees/' + b.dataset.link + '/link');
-    const el = $('#link-' + b.dataset.link);
-    el.innerHTML = `Personal link (single-use — text it to the employee):<br><strong>${esc(r.link)}</strong> `;
-    const cp = document.createElement('button'); cp.className = 'small secondary'; cp.textContent = 'Copy';
-    cp.onclick = async () => { try { await navigator.clipboard.writeText(r.link); toast('Personal link copied ✓'); } catch { toast('Copy it by hand from the screen.', 5000); } };
-    const rs = document.createElement('button'); rs.className = 'small secondary'; rs.textContent = 'New link (kills old)';
-    rs.onclick = async () => { await api('/api/manager/employees/' + b.dataset.link + '/link/reset', { method: 'POST' }); toast('New link issued — tap Show personal link again.'); el.textContent = ''; };
-    el.append(cp, ' ', rs);
-  }; });
-  body.querySelectorAll('[data-showpin]').forEach((b) => { b.onclick = async () => {
-    const el = $('#pin-' + b.dataset.showpin);
-    if (el.dataset.shown) { el.textContent = ''; delete el.dataset.shown; b.textContent = 'Show PIN'; return; }
-    try {
-      const r = await api('/api/manager/employees/' + b.dataset.showpin + '/pin');
-      if (r.viewable) { el.innerHTML = `<br>PIN: <strong>${esc(r.pin)}</strong>`; el.dataset.shown = '1'; b.textContent = 'Hide PIN'; }
-      else el.innerHTML = '<br>PIN not viewable (set before this update) — set a new PIN to make it viewable.';
-    } catch (e) { toast(e.message, 6000); }
-  }; });
-  body.querySelectorAll('[data-editemp]').forEach((b) => { b.onclick = () => {
-    const e = emps.employees.find((x) => x.id === Number(b.dataset.editemp));
-    const box = $('#empedit-' + e.id);
-    box.innerHTML = `<div class="card"><label>Name</label><input id="eeName" value="${esc(e.name)}">
-      <label>Role</label><input id="eeRole" value="${esc(e.role)}">
-      <label>Team</label><select id="eeTeam"><option value="gc" ${e.team !== 'janitorial' ? 'selected' : ''}>GC team</option><option value="janitorial" ${e.team === 'janitorial' ? 'selected' : ''}>Janitorial team</option></select>
-      <p class="muted">Switching to Janitorial removes work-order access right away; their past job time and receipts stay on the work orders.</p>
-      <label>New PIN (blank = keep${e.hasPin ? ', current PIN is set' : ''})</label><input id="eePin" inputmode="numeric">
-      <label class="row"><input type="checkbox" id="eeClear" style="width:auto"> Remove PIN</label>
-      <label class="row"><input type="checkbox" id="eeActive" style="width:auto" ${e.active ? 'checked' : ''}> Active</label>
-      <button id="eeSave">Save</button></div>`;
-    $('#eeSave').onclick = async () => { await api('/api/manager/employees/' + e.id, { method: 'PUT', body: { name: $('#eeName').value, role: $('#eeRole').value, team: $('#eeTeam').value, pin: $('#eePin').value || undefined, clearPin: $('#eeClear').checked, active: $('#eeActive').checked } }); toast('Employee updated ✓ — applies everywhere'); drawSetup(); };
-  }; });
   body.querySelectorAll('[data-editsite]').forEach((b) => { b.onclick = () => {
     const s = sts.sites.find((x) => x.id === Number(b.dataset.editsite));
     const box = $('#siteedit-' + s.id);

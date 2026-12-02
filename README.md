@@ -25,7 +25,7 @@ No build step. No `npm install` needed (there are no dependencies).
 
 Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
 
-1. **Setup → Crew:** add employees. For each one, tap **Show personal link**
+1. **Team tab:** add employees. For each one, tap **Show personal link**
    and text them the link. They open it **once** on their own phone — the
    phone is then bound to them permanently (single-use link; the manager
    can issue a **New link** if they change phones, which kills the old one).
@@ -144,10 +144,11 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   who's on site now, with clock-in photos; recent punches with photo
   thumbnails, tap to enlarge; outside-fence attempts; phone alerts; the
   Muse monitoring key), **Work Orders**, **Reports**, **Customers**,
-  **Pay Period**, **Schedule**, **Work as GC** and **Work as Janitor**
+  **Team**, **Pay Period**, **Schedule**, **Work as GC** and **Work as Janitor**
   (field-work modes — see "Field work" below), and **Setup**. The board also has the
-  full punch-correction toolkit (next bullet). Employee and site editing
-  lives in **Setup**; the **Schedule** tab is a Mon–Sun week with
+  full punch-correction toolkit (next bullet). Employee editing
+  (add/edit, PINs, team assignment, activate/deactivate, personal
+  links) lives in the **Team** tab; site editing lives in **Setup**; the **Schedule** tab is a Mon–Sun week with
   add/edit/remove shifts (employees see "Your schedule this week"), and
   **Pay Period** is the pay sheet described below. Work orders and field
   reports have their **own tabs** (next section) — the **Reports** tab
@@ -240,11 +241,11 @@ to an unauthenticated visitor. The typed name is matched leniently
 active employees; if two employees share a name, the one whose PIN
 verifies is the one logged in. Every failure — unknown name or wrong
 PIN — returns the same generic "Wrong name or PIN." The PINs are set
-by the manager in **Setup → Crew** (on Add employee, or later via
+by the manager in the **Team** tab (on Add employee, or later via
 Edit). Verification uses a salted hash, as before; when a PIN is set
 it is **also stored encrypted** (`pinEnc`, AES-256-GCM with a key
 generated once into `settings.pinKey`) so the manager can read it
-back to an employee who forgot it: **Setup → Crew → Show PIN** on the
+back to an employee who forgot it: **Team tab → Show PIN** on the
 employee's row (`GET /api/manager/employees/:id/pin`, manager session
 only — the one place a plaintext PIN ever leaves the server; it is
 never in lists, payloads, logs, history, or exports, and never in
@@ -479,7 +480,7 @@ done for one client rolls up in one place:
 ## Teams: GC vs Janitorial
 
 Every employee belongs to a **team** (`team: "gc" | "janitorial"` on the
-employee record), set by the manager in **Setup → Crew** — a Team
+employee record), set by the manager in the **Team** tab — a Team
 dropdown on the Add-employee form and on each employee's Edit form, and
 a team badge on every crew row. Switching a team takes effect on the
 employee's next request; no re-login or re-linking is needed.
@@ -514,7 +515,7 @@ employee's next request; no re-login or re-linking is needed.
   boolean the client uses to decide whether to render the Work
   Orders tab. GC staff therefore get no "janitorial" anything, and
   janitorial staff see no team name either. The team itself stays
-  manager-side data (Setup → Crew, assignee lists) and the server-side
+  manager-side data (Team tab, assignee lists) and the server-side
   enforcement above never depends on the client.
 
 ### Employee home tabs
@@ -594,7 +595,7 @@ on the Board and Pay Period tabs stay available too).
   is per-session: a GC session and a janitor session for the same
   record do not leak into each other.
 - **Janitorial-record warning:** if his own field record's team is
-  changed to Janitorial in Setup → Crew, the team rule still wins —
+  changed to Janitorial in the Team tab, the team rule still wins —
   work orders stay blocked for that record even in GC mode until its
   team is changed back. The field tab says so plainly.
 - **Not overrides:** field-mode punches are ordinary employee punches
@@ -717,7 +718,7 @@ start` → add a Disk mounted at `/app/data` → set the env vars above.
 2. **`PUBLIC_BASE_URL`** — that final public address.
 3. **`MANAGER_PASSWORD`** — chosen by Rafael, set as an env var on the host
    (never written into the code or this repo).
-4. Employee names to add in Setup, and the physical NFC tags (NTAG213/216)
+4. Employee names to add in the Team tab, and the physical NFC tags (NTAG213/216)
    to write once per site using NFC Tools, as above.
 
 This app is deployed live at

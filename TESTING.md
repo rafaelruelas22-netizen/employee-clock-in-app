@@ -9,8 +9,20 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**737 checks passed, 0 failed.**
+**743 checks passed, 0 failed.**
 
+- **Manager Team tab (crew management moved out of Setup):** the
+  served `app.js` tab bar carries a **Team** tab between Customers
+  and Pay Period, dispatched to `drawTeam`; the `drawTeam` source
+  contains the entire Crew section (employee list, Add employee form
+  with team dropdown, Edit with PIN/team/**Active** toggle, Show PIN
+  wiring, personal-link actions), and the `drawSetup` source contains
+  **none** of those controls while keeping its other cards (Job
+  sites, Field work profile, Manager password, Payroll — workweek).
+  No `Setup → Crew` string remains anywhere in the served app; the
+  field-work Janitorial warnings now point at the Team tab. Pure UI
+  relocation — every crew API/functional check below is unchanged
+  and still passes.
 - **NFC tap regression (GC must never be tap-gated):** a request
   carrying BOTH a janitorial device token and a GC PIN-login session
   resolves to the GC session — `/api/me` identity + `tagTapRequired:
@@ -402,7 +414,7 @@ server over HTTP the way phones and the manager browser would.
 - **Assign-to UI (new):** the served `app.js` is asserted to contain the
   create form's **Assign to** section markup (tab + live
   "people assigned" summary), the same Assign-to editor in the WO edit
-  screen, the **Employee login tab** markup, and the Setup → Crew PIN
+  screen, the **Employee login tab** markup, and the Team tab Crew PIN
   hint text.
 - **Employee PIN login (new):** the login takes a **typed name** +
   PIN — `GET /api/employees` **no longer exists (404**, as do all
@@ -531,7 +543,7 @@ server over HTTP the way phones and the manager browser would.
   show/hide sections defaulting to Clock In; the Work Orders tab
   button and section are behind the janitorial conditional (not
   rendered for that team), opening a work order sets the Work Orders
-  tab, and EN + ES labels exist for every tab. The Setup Crew team
+  tab, and EN + ES labels exist for every tab. The Team tab Crew team
   dropdowns (`neTeam`/`eeTeam`) and the create/edit assignee
   filtering + "(Janitorial — no access)" marker are likewise asserted
   in the served `app.js`.

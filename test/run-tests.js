@@ -859,6 +859,16 @@ async function main() {
     check('Reports tab contains the reports list + Mark reviewed', repTabSrc.includes('data-reviewreport') && repTabSrc.includes('Mark reviewed') && repTabSrc.includes('unreviewed'));
     check('WO detail Back returns to the Work Orders tab', appJs.includes("mgrTab = 'workorders'; renderManager();"));
 
+    console.log('\n— Manager Team tab: crew management moved out of Setup (served frontend) —');
+    check('manager tab bar has a Team tab between Customers and Pay Period', appJs.includes("team: 'Team'") && appJs.includes("'customers', 'team', 'payperiod'"));
+    check('manager dispatch routes the Team tab to drawTeam', appJs.includes('team: drawTeam'));
+    const teamSrc = appJs.slice(appJs.indexOf('async function drawTeam()'), appJs.indexOf('async function drawSetup()'));
+    check('Team tab contains the whole Crew section (list, add form, edit, Show PIN, personal links, Active toggle)', teamSrc.length > 0 && teamSrc.includes('<h3>Crew</h3>') && teamSrc.includes('id="neName"') && teamSrc.includes('id="neAdd"') && teamSrc.includes('id="neTeam"') && teamSrc.includes('data-showpin') && teamSrc.includes('data-editemp') && teamSrc.includes('data-link=') && teamSrc.includes('id="eeActive"') && teamSrc.includes('id="eeTeam"'));
+    const setupSrc = appJs.slice(appJs.indexOf('async function drawSetup()'));
+    check('Setup tab no longer contains ANY crew controls', setupSrc.length > 0 && !setupSrc.includes('<h3>Crew</h3>') && !setupSrc.includes('id="neName"') && !setupSrc.includes('id="neAdd"') && !setupSrc.includes('data-showpin') && !setupSrc.includes('data-editemp') && !setupSrc.includes('id="eeActive"') && !setupSrc.includes('Add employee'));
+    check('Setup tab keeps its other cards (sites, field profile, password, workweek)', setupSrc.includes('Job sites & NFC tags') && setupSrc.includes('Field work profile') && setupSrc.includes('Manager password') && setupSrc.includes('Payroll — workweek'));
+    check('app.js: no "Setup → Crew" references remain (crew lives in the Team tab)', !appJs.includes('Setup → Crew') && appJs.includes('change its team in the Team tab'));
+
     console.log('\n— Employee PIN login —');
     r = await req('/api/employees');
     check('GET /api/employees is gone — the roster is not exposed (404)', r.status === 404, 'got ' + r.status);
@@ -1622,7 +1632,7 @@ async function main() {
     check('GC completion flow works after switch-back', r.status === 200 && r.data.workOrder.status === 'completed');
 
     // Frontend wiring: teams controls + employee tabs.
-    check('app.js: Setup Crew has team dropdowns (add + edit) and team labels', appJs.includes('id="neTeam"') && appJs.includes('id="eeTeam"') && appJs.includes('Janitorial team') && appJs.includes('GC team'));
+    check('app.js: Team tab Crew has team dropdowns (add + edit) and team labels', appJs.includes('id="neTeam"') && appJs.includes('id="eeTeam"') && appJs.includes('Janitorial team') && appJs.includes('GC team'));
     check('app.js: WO create assignee list excludes the Janitorial team', appJs.includes("e.active && e.team !== 'janitorial'") && appJs.includes('woEmpChk'));
     check('app.js: WO edit assignee list marks (Janitorial — no access)', appJs.includes('(Janitorial — no access)') && appJs.includes('mwEmpChk'));
     check('app.js: employee tab bar has all five tabs in order', appJs.includes('id="empTabs"') && appJs.includes('data-etab="clockin"') && appJs.includes('data-etab="workorders"') && appJs.includes('data-etab="reports"') && appJs.includes('data-etab="schedule"') && appJs.includes('data-etab="hours"'));
