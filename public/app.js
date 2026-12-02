@@ -671,6 +671,40 @@ function enlarge(url) {
 }
 window.enlarge = enlarge;
 
+// ----- punch corrections (shared by the Board and the Pay Period view) -----
+const PUNCH_TYPES_ALL = ['in', 'out', 'lunch_start', 'lunch_end', 'break_start', 'break_end'];
+const PUNCH_TYPE_LABEL = { in: 'Clock in', out: 'Clock out', lunch_start: 'Lunch start', lunch_end: 'Lunch end', break_start: 'Break start', break_end: 'Break end' };
+// Badges that mark a punch as fixed by the manager rather than raw.
+function correctionPills(p) {
+  return `${p.managerEntry ? '<br><span class="pill">MANAGER OVERRIDE — no photo</span>' : ''}${p.editedByManager ? '<br><span class="pill">Manager correction</span>' : ''}`;
+}
+const toLocalInput = (ts) => new Date(ts - new Date(ts).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+// Full punch editor (employee, site, type, date & time, note + delete),
+// rendered into `box`. Calls onDone() after a successful save/delete.
+function openPunchEditor(box, p, emps, sts, onDone) {
+  box.innerHTML = `<div class="card">
+    <label>Employee</label><select class="epEmp">${emps.map((e) => `<option value="${e.id}" ${e.id === p.employeeId ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>
+    <label>Site</label><select class="epSite">${sts.map((s) => `<option value="${s.id}" ${s.id === p.siteId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+    <label>Type</label><select class="epType">${PUNCH_TYPES_ALL.map((t) => `<option value="${t}" ${t === p.type ? 'selected' : ''}>${PUNCH_TYPE_LABEL[t]}</option>`).join('')}</select>
+    <label>Date & time</label><input class="epWhen" type="datetime-local" value="${toLocalInput(p.ts)}">
+    <label>Note</label><input class="epNote" value="${esc(p.note || '')}">
+    <div class="row"><button class="epSave">Save correction</button><button class="danger epDel">Delete punch</button><button class="secondary epCancel">Cancel</button></div></div>`;
+  box.querySelector('.epCancel').onclick = () => { box.innerHTML = ''; };
+  box.querySelector('.epSave').onclick = async () => {
+    const when = box.querySelector('.epWhen').value;
+    if (!when) { toast('Pick the date & time.'); return; }
+    try {
+      await api('/api/manager/punches/' + p.id, { method: 'PUT', body: { employeeId: Number(box.querySelector('.epEmp').value), siteId: Number(box.querySelector('.epSite').value), type: box.querySelector('.epType').value, ts: new Date(when).getTime(), note: box.querySelector('.epNote').value } });
+      toast('Corrected ✓'); onDone();
+    } catch (e) { toast(e.message, 6000); }
+  };
+  box.querySelector('.epDel').onclick = async () => {
+    if (!confirm('Delete this punch and its photo?')) return;
+    try { await api('/api/manager/punches/' + p.id, { method: 'DELETE' }); toast('Punch deleted ✓'); onDone(); }
+    catch (e) { toast(e.message, 6000); }
+  };
+}
+
 async function drawBoard() {
   const body = $('#mgrBody');
   const [board, emps, sts, alr, mon] = await Promise.all([api('/api/manager/board'), api('/api/manager/employees'), api('/api/manager/sites'), api('/api/manager/attempts'), api('/api/manager/monitor')]);
@@ -681,7 +715,8 @@ async function drawBoard() {
       ${board.onSite.length ? board.onSite.map((o) => `<div class="row">
         ${o.clockInPhotoUrl ? `<img class="thumb" src="${o.clockInPhotoUrl}" onclick="enlarge('${o.clockInPhotoUrl}')">` : '<span class="thumb"></span>'}
         <div><strong>${esc(o.employee.name)}</strong> — ${STATUS_LABEL_EN[o.status]} since ${fmtTime(o.since)}<br><span class="muted">${esc((sts.sites.find((s) => s.id === o.siteId) || {}).name || '')}</span></div>
-        <div class="fix"><button class="small" data-clockout="${o.employee.id}">Clock out</button></div></div>`).join('') : '<p class="muted">Nobody is on the clock right now.</p>'}
+        <div class="fix"><button class="small" data-clockout="${o.employee.id}">Close shift</button></div></div>
+        <div id="close-${o.employee.id}"></div>`).join('') : '<p class="muted">Nobody is on the clock right now.</p>'}
     </div>
     <div class="card"><h3>Outside-fence attempts</h3>
       ${alr.attempts.length ? alr.attempts.map((a) => `<div class="row">
@@ -712,7 +747,7 @@ async function drawBoard() {
         ${p.photoUrl ? `<img class="thumb" src="${p.photoUrl}" onclick="enlarge('${p.photoUrl}')">` : '<span class="thumb muted" title="No photo">🚫</span>'}
         <div><strong>${esc(p.employeeName)}</strong> — ${esc(p.type.replace('_', ' '))}<br>
         <span class="muted">${fmtDT(p.ts)} · ${esc(p.siteName)}${p.distanceFt != null ? ` · ${p.distanceFt} ft ${p.withinFence ? '(inside)' : '(OUTSIDE)'}` : ''}</span>
-        ${p.managerEntry ? '<br><span class="pill">MANAGER OVERRIDE — no photo</span>' : ''}${p.note ? `<br><span class="muted">${esc(p.note)}</span>` : ''}</div>
+        ${correctionPills(p)}${p.note ? `<br><span class="muted">${esc(p.note)}</span>` : ''}</div>
         <div class="fix"><button class="small secondary" data-editpunch="${p.id}">Edit</button></div></div>
         <div id="edit-${p.id}"></div>`).join('') || '<p class="muted">No punches yet.</p>'}
     </div>`;
@@ -722,12 +757,19 @@ async function drawBoard() {
     try { await api('/api/manager/test-alert', { method: 'POST' }); msg.textContent = '✓ Test alert sent — check your phone.'; }
     catch (e) { msg.textContent = '✗ ' + e.message; msg.className = 'err'; }
   };
-  body.querySelectorAll('[data-clockout]').forEach((b) => { b.onclick = async () => {
-    const when = prompt('Clock-out time (leave blank for now). Format: 2026-11-10 17:00', '');
-    let ts;
-    if (when) { const d = new Date(when.replace(' ', 'T')); if (isNaN(d)) { toast('Could not read that time.'); return; } ts = d.getTime(); }
-    try { await api('/api/manager/clock-out', { method: 'POST', body: { employeeId: Number(b.dataset.clockout), ts } }); toast('Clocked out ✓'); drawBoard(); }
-    catch (e) { toast(e.message, 6000); }
+  body.querySelectorAll('[data-clockout]').forEach((b) => { b.onclick = () => {
+    const box = document.getElementById('close-' + b.dataset.clockout);
+    if (!box) return;
+    box.innerHTML = `<div class="card"><h4>Close this shift <span class="pill">MANAGER CORRECTION — no photo</span></h4>
+      <label>Clock-out date & time</label><input class="coWhen" type="datetime-local" value="${toLocalInput(Date.now())}">
+      <div class="row"><button class="coGo">Close shift</button><button class="secondary coCancel">Cancel</button></div></div>`;
+    box.querySelector('.coCancel').onclick = () => { box.innerHTML = ''; };
+    box.querySelector('.coGo').onclick = async () => {
+      const when = box.querySelector('.coWhen').value;
+      if (!when) { toast('Pick the clock-out date & time.'); return; }
+      try { await api('/api/manager/clock-out', { method: 'POST', body: { employeeId: Number(b.dataset.clockout), ts: new Date(when).getTime() } }); toast('Shift closed ✓'); drawBoard(); }
+      catch (e) { toast(e.message, 6000); }
+    };
   }; });
   $('#mpAdd').onclick = async () => {
     const when = $('#mpWhen').value; if (!when) { toast('Pick the date & time.'); return; }
@@ -736,17 +778,7 @@ async function drawBoard() {
   };
   body.querySelectorAll('[data-editpunch]').forEach((b) => { b.onclick = () => {
     const p = board.recent.find((x) => x.id === Number(b.dataset.editpunch));
-    const box = $('#edit-' + p.id);
-    const local = new Date(p.ts - new Date(p.ts).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-    box.innerHTML = `<div class="card">
-      <label>Employee</label><select id="epEmp">${emps.employees.map((e) => `<option value="${e.id}" ${e.id === p.employeeId ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>
-      <label>Site</label><select id="epSite">${sts.sites.map((s) => `<option value="${s.id}" ${s.id === p.siteId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
-      <label>Type</label><select id="epType">${['in', 'out', 'lunch_start', 'lunch_end', 'break_start', 'break_end'].map((t) => `<option ${t === p.type ? 'selected' : ''}>${t}</option>`).join('')}</select>
-      <label>Date & time</label><input id="epWhen" type="datetime-local" value="${local}">
-      <label>Note</label><input id="epNote" value="${esc(p.note)}">
-      <div class="row"><button id="epSave">Save correction</button><button class="danger" id="epDel">Delete punch</button></div></div>`;
-    $('#epSave').onclick = async () => { try { await api('/api/manager/punches/' + p.id, { method: 'PUT', body: { employeeId: Number($('#epEmp').value), siteId: Number($('#epSite').value), type: $('#epType').value, ts: new Date($('#epWhen').value).getTime(), note: $('#epNote').value } }); toast('Corrected ✓'); drawBoard(); } catch (e) { toast(e.message, 6000); } };
-    $('#epDel').onclick = async () => { if (confirm('Delete this punch and its photo?')) { await api('/api/manager/punches/' + p.id, { method: 'DELETE' }); drawBoard(); } };
+    openPunchEditor($('#edit-' + p.id), p, emps.employees, sts.sites, drawBoard);
   }; });
 }
 
@@ -1198,19 +1230,59 @@ function periodFor(offset) {
 async function drawPayPeriod() {
   const body = $('#mgrBody');
   const per = periodFor(periodOffset);
-  const r = await api(`/api/manager/payperiod?start=${per.start}&end=${per.end}`);
+  const [r, emps, sts] = await Promise.all([
+    api(`/api/manager/payperiod?start=${per.start}&end=${per.end}`),
+    api('/api/manager/employees'), api('/api/manager/sites')]);
   body.innerHTML = `<div class="card"><h3>Pay period — ${per.label}</h3>
-    <p class="muted">${per.start} to ${per.end} · Paid = shift − lunch · Breaks are paid and shown separately</p>
+    <p class="muted">${per.start} to ${per.end} · Paid = shift − lunch · Breaks are paid and shown separately · Tap <strong>Punches</strong> on a day to correct its clock-ins and clock-outs</p>
     <div class="row"><button class="secondary" id="ppPrev">← Prev</button><button class="secondary" id="ppNext">Next →</button>
     <button id="ppCsv">Export CSV</button></div>
     ${r.employees.length ? `<table><tr><th>Employee</th><th>Gross</th><th>Lunch</th><th>Break</th><th>Paid</th></tr>
-      ${r.employees.map((e) => `<tr><td><strong>${esc(e.name)}</strong>${e.days.map((d) => `<br><span class="muted">${d.date}: ${d.paidH}h paid (gross ${d.grossH}, lunch ${d.lunchH}, break ${d.breakH})</span>`).join('')}</td><td>${e.grossH}</td><td>${e.lunchH}</td><td>${e.breakH}</td><td><strong>${e.paidH}</strong></td></tr>`).join('')}
+      ${r.employees.map((e) => `<tr><td><strong>${esc(e.name)}</strong>${e.days.map((d) => `<br><span class="muted">${d.date}: ${d.paidH}h paid (gross ${d.grossH}, lunch ${d.lunchH}, break ${d.breakH})</span> <button class="small secondary" data-ppday="${e.employeeId}|${d.date}">Punches</button>`).join('')}</td><td>${e.grossH}</td><td>${e.lunchH}</td><td>${e.breakH}</td><td><strong>${e.paidH}</strong></td></tr>`).join('')}
       <tr><td><strong>CREW TOTAL</strong></td><td>${r.totals.grossH}</td><td>${r.totals.lunchH}</td><td>${r.totals.breakH}</td><td><strong>${r.totals.paidH}</strong></td></tr></table>`
       : '<p class="muted">No completed shifts in this period yet.</p>'}
+    <div id="ppDetail"></div>
     </div>`;
   $('#ppPrev').onclick = () => { periodOffset--; drawPayPeriod(); };
   $('#ppNext').onclick = () => { periodOffset++; drawPayPeriod(); };
   $('#ppCsv').onclick = () => { location.href = `/api/manager/payperiod?start=${per.start}&end=${per.end}&format=csv`; };
+  body.querySelectorAll('[data-ppday]').forEach((b) => { b.onclick = () => {
+    const [empId, date] = b.dataset.ppday.split('|');
+    drawPayPeriodDay(Number(empId), date, emps.employees, sts.sites);
+  }; });
+}
+
+// Pay Period drill-down: one employee, one day — every shift that day
+// with its punches; each punch editable, each shift deletable whole.
+async function drawPayPeriodDay(empId, date, emps, sts) {
+  const box = $('#ppDetail');
+  if (!box) return;
+  box.innerHTML = '<p class="muted">Loading punches…</p>';
+  let dd;
+  try { dd = await api(`/api/manager/day-detail?employeeId=${empId}&date=${date}`); }
+  catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const all = dd.shifts.flatMap((g) => g.punches);
+  box.innerHTML = `<div class="card"><h4>${esc(dd.employee.name)} — ${date}</h4>
+    ${dd.shifts.length ? dd.shifts.map((g) => `<div class="shiftgroup">
+      <div class="row"><div><strong>Shift ${fmtTime(g.startTs)} – ${fmtTime(g.endTs)}</strong></div>
+      <div class="fix"><button class="small danger" data-delshift="${g.key}">Delete whole shift</button></div></div>
+      ${g.punches.map((p) => `<div class="row">
+        ${p.photoUrl ? `<img class="thumb" src="${p.photoUrl}" onclick="enlarge('${p.photoUrl}')">` : '<span class="thumb muted" title="No photo">🚫</span>'}
+        <div><strong>${esc(PUNCH_TYPE_LABEL[p.type] || p.type)}</strong><br>
+        <span class="muted">${fmtDT(p.ts)} · ${esc(p.siteName)}</span>${correctionPills(p)}${p.note ? `<br><span class="muted">${esc(p.note)}</span>` : ''}</div>
+        <div class="fix"><button class="small secondary" data-edp="${p.id}">Edit</button></div></div>
+        <div data-edbox="${p.id}"></div>`).join('')}
+      </div>`).join('') : '<p class="muted">No punches found for this day.</p>'}
+    </div>`;
+  box.querySelectorAll('[data-edp]').forEach((b) => { b.onclick = () => {
+    const p = all.find((x) => x.id === Number(b.dataset.edp));
+    openPunchEditor(box.querySelector(`[data-edbox="${p.id}"]`), p, emps, sts, drawPayPeriod);
+  }; });
+  box.querySelectorAll('[data-delshift]').forEach((b) => { b.onclick = async () => {
+    if (!confirm('Delete this WHOLE shift — all its punches and photos? This cannot be undone.')) return;
+    try { await api('/api/manager/punches/shift/' + b.dataset.delshift, { method: 'DELETE' }); toast('Shift deleted ✓'); drawPayPeriod(); }
+    catch (e) { toast(e.message, 6000); }
+  }; });
 }
 
 async function drawSchedule() {

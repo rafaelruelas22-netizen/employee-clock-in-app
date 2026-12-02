@@ -61,16 +61,36 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   who's on site now, with clock-in photos; recent punches with photo
   thumbnails, tap to enlarge; outside-fence attempts; phone alerts; the
   Muse monitoring key), **Work Orders**, **Reports**, **Customers**,
-  **Pay Period**, **Schedule**, and **Setup**. The board also has a **Clock out** button
-  for anyone who forgot (manager picks the time; recorded as
-  **MANAGER OVERRIDE**, no photo), punch corrections (edit/delete any
-  punch, add missed punches as overrides). Employee and site editing
+  **Pay Period**, **Schedule**, and **Setup**. The board also has the
+  full punch-correction toolkit (next bullet). Employee and site editing
   lives in **Setup**; the **Schedule** tab is a Mon–Sun week with
   add/edit/remove shifts (employees see "Your schedule this week"), and
   **Pay Period** is the pay sheet described below. Work orders and field
   reports have their **own tabs** (next section) — the **Reports** tab
   label shows the unreviewed count, e.g. "Reports (2)", when there is
   something waiting.
+- **Punch corrections (manager-only, fully audited):** the manager can
+  fix any clock-in/clock-out after the fact. **Edit any punch** — time,
+  type, site, employee, note — from **On Site / Punches → Recent
+  punches → Edit**, or from **Pay Period → Punches** on a day, which
+  opens that day's shifts with every punch listed. Edits are validated
+  (real employee/site, valid type, parseable time), keep the punch's
+  original recorded position (live status always follows recorded
+  order, never the corrected timestamps), and stamp the punch
+  `editedByManager` — shown in the UI with a **Manager correction**
+  label. **Close shift** on the On Site list closes a forgotten
+  clock-out at a manager-picked date/time (works even while the
+  employee is on lunch/break — the pay math ends an open lunch/break
+  at the out punch); the out punch is appended in recorded order and
+  flagged as a manager correction, no photo. **Add a missed punch**
+  (board card) does the same for any punch type. **Delete** removes a
+  single punch (with confirm) or a **whole shift** — every punch of
+  one shift, from the Pay Period day view, with confirm. Every
+  correction (add / edit / delete / close shift / delete shift) is
+  written to the manager-only **history log** with field-level
+  from→to values for edits and full snapshots for deletes, and the
+  pay-period sheet reflects corrections immediately because it is
+  derived from the punches.
 - **Pay periods** are the **1st–15th** and **16th–end of month**. Paid
   hours = shift time − lunch; breaks stay paid and are shown separately.
   Day-by-day breakdown, crew totals, and **CSV export** for payroll.

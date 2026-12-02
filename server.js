@@ -158,6 +158,46 @@ function addPunch({ employeeId, siteId, type, ts, note, photoFile, distanceFt, w
   db.punches.push(p);
   return p;
 }
+
+const PUNCH_TYPES = ['in', 'out', 'lunch_start', 'lunch_end', 'break_start', 'break_end'];
+const punchSnapshot = (p) => ({
+  id: p.id, seq: p.seq, employeeId: p.employeeId, siteId: p.siteId, type: p.type, ts: p.ts,
+  note: p.note, photoFile: p.photoFile, managerEntry: !!p.managerEntry,
+  editedByManager: !!p.editedByManager, editedAt: p.editedAt || null,
+});
+const punchTitle = (p) => {
+  const e = db.employees.find((x) => x.id === p.employeeId);
+  const s = db.sites.find((x) => x.id === p.siteId);
+  return `${e ? e.name : '(removed)'} — ${p.type} @ ${s ? s.name : '(removed)'}`;
+};
+// Group one employee's punches into shifts for the correction views
+// (Pay Period day detail + delete-whole-shift). Segmentation mirrors
+// computeHours: punches in TIMESTAMP order (ties by seq); an 'in' opens
+// a shift, its 'out' closes it, and a second 'in' closes the previous
+// (never clocked-out) shift. Punches outside any shift form their own
+// one-punch group. Group key = id of the group's first punch; group
+// date = local date of the first punch (the clock-in date, matching
+// how the pay-period sheet attributes days). NOTE: this grouping is
+// only for display/correction — live status still derives from
+// RECORDED (seq) order in statusOf, never from timestamps.
+function punchShifts(employeeId) {
+  const mine = db.punches.filter((p) => p.employeeId === employeeId).sort((a, b) => (a.ts - b.ts) || (a.seq - b.seq));
+  const groups = [];
+  let cur = null;
+  const close = () => { if (cur) { groups.push(cur); cur = null; } };
+  for (const p of mine) {
+    if (p.type === 'in') { close(); cur = { key: p.id, employeeId, punches: [p] }; }
+    else if (cur) { cur.punches.push(p); if (p.type === 'out') close(); }
+    else groups.push({ key: p.id, employeeId, punches: [p] });
+  }
+  close();
+  for (const g of groups) {
+    g.date = localDateKey(g.punches[0].ts, TIMEZONE);
+    g.startTs = g.punches[0].ts;
+    g.endTs = g.punches[g.punches.length - 1].ts;
+  }
+  return groups;
+}
 function savePhoto(punchId, base64) {
   const buf = Buffer.from(base64, 'base64');
   if (buf.length < 100 || buf.length > 6 * 1024 * 1024) return null;
@@ -533,8 +573,8 @@ function clearDraft(employeeId, workOrderId, kind) {
 }
 
 // ---------- history / audit log (manager-only, append-only) ----------
-// Every mutation to work orders, reports, job sessions and receipts is
-// recorded. Draft saves are deliberately NOT logged (too noisy). There
+// Every mutation to work orders, reports, job sessions, receipts and
+// punches (corrections included) is recorded. Draft saves are deliberately NOT logged (too noisy). There
 // is no API route that edits or deletes history entries.
 function logHistory({ actorType, actorId, actorName, entityType, entityId, workOrderId = null, entityTitle = '', action, changes = null, snapshot = null }) {
   db.history.push({
@@ -1635,37 +1675,101 @@ async function handle(req, res) {
       }
       return ok(res, { history: rows.slice(0, 200) });
     }
+    // ----- punch corrections (manager-only; every action history-logged) -----
+    // Close an open shift ("forgot to clock out"): appends an 'out'
+    // punch at the END of the recorded (seq) order, flagged as a
+    // manager correction, no photo. Works while the employee is on
+    // lunch/break too — the pay math closes an open lunch/break at
+    // the out punch (see lib/hours.js).
     if (p === '/api/manager/clock-out' && method === 'POST') {
       const e = db.employees.find((x) => x.id === b.employeeId);
       if (!e) return err(res, 404, 'No such employee.');
       const st = statusOf(e.id);
       if (st.status === 'off') return err(res, 409, `${e.name} isn't clocked in right now.`);
       const ts = b.ts ? Number(b.ts) : Date.now();
+      if (!Number.isFinite(ts) || ts <= 0) return err(res, 400, 'Bad clock-out time.');
       if (st.lastIn && ts <= st.lastIn.ts) return err(res, 400, 'Clock-out time must be after the clock-in time.');
       const punch = addPunch({ employeeId: e.id, siteId: st.siteId || st.lastIn?.siteId, type: 'out', ts, note: b.note || 'Manager clock-out (forgot to clock out)', photoFile: null, distanceFt: null, withinFence: null, managerEntry: true });
+      logHistory({ ...mgrActor, entityType: 'punch', entityId: punch.id, entityTitle: punchTitle(punch), action: 'shift_closed', snapshot: punchSnapshot(punch) });
       store.save(); return ok(res, { punch: pubPunch(punch) });
     }
+    // Add a missed punch (appended in recorded order, manager-flagged).
     if (p === '/api/manager/punches' && method === 'POST') {
-      const types = ['in', 'out', 'lunch_start', 'lunch_end', 'break_start', 'break_end'];
-      if (!types.includes(b.type)) return err(res, 400, 'Bad punch type.');
-      const punch = addPunch({ employeeId: Number(b.employeeId), siteId: Number(b.siteId), type: b.type, ts: Number(b.ts), note: b.note || 'Manager entry (missed punch)', photoFile: null, distanceFt: null, withinFence: null, managerEntry: true });
+      if (!PUNCH_TYPES.includes(b.type)) return err(res, 400, 'Bad punch type.');
+      const emp = db.employees.find((x) => x.id === Number(b.employeeId));
+      if (!emp) return err(res, 400, 'Pick an employee.');
+      const site = db.sites.find((x) => x.id === Number(b.siteId));
+      if (!site) return err(res, 400, 'Pick a job site.');
+      const ts = Number(b.ts);
+      if (!Number.isFinite(ts) || ts <= 0) return err(res, 400, 'Pick the date & time.');
+      const punch = addPunch({ employeeId: emp.id, siteId: site.id, type: b.type, ts, note: b.note || 'Manager entry (missed punch)', photoFile: null, distanceFt: null, withinFence: null, managerEntry: true });
+      logHistory({ ...mgrActor, entityType: 'punch', entityId: punch.id, entityTitle: punchTitle(punch), action: 'punch_added', snapshot: punchSnapshot(punch) });
       store.save(); return ok(res, { punch: pubPunch(punch) });
+    }
+    // One employee's shifts for one local date (Pay Period drill-down).
+    if (p === '/api/manager/day-detail' && method === 'GET') {
+      const emp = db.employees.find((x) => x.id === Number(url.searchParams.get('employeeId')));
+      if (!emp) return err(res, 404, 'No such employee.');
+      const date = url.searchParams.get('date') || '';
+      const shifts = punchShifts(emp.id).filter((g) => g.date === date)
+        .map((g) => ({ key: g.key, date: g.date, startTs: g.startTs, endTs: g.endTs, punches: g.punches.map(pubPunch) }));
+      return ok(res, { employee: pubEmployee(emp), date, shifts });
+    }
+    // Delete a WHOLE shift (every punch of one shift, photos included).
+    const shiftDel = p.match(/^\/api\/manager\/punches\/shift\/(\d+)$/);
+    if (shiftDel && method === 'DELETE') {
+      const first = db.punches.find((q) => q.id === Number(shiftDel[1]));
+      if (!first) return err(res, 404, 'No such shift.');
+      const group = punchShifts(first.employeeId).find((g) => g.key === first.id);
+      if (!group) return err(res, 404, 'No such shift.');
+      const snaps = group.punches.map(punchSnapshot);
+      for (const q of group.punches) if (q.photoFile) { try { fs.unlinkSync(path.join(store.photosDir, q.photoFile)); } catch {} }
+      const ids = new Set(group.punches.map((q) => q.id));
+      db.punches = db.punches.filter((q) => !ids.has(q.id));
+      logHistory({ ...mgrActor, entityType: 'punch', entityId: group.key, entityTitle: `${punchTitle(group.punches[0])} — whole shift (${group.punches.length} punches)`, action: 'shift_deleted', snapshot: { punches: snaps } });
+      store.save(); return ok(res, { ok: true, deleted: snaps.length });
     }
     const punchMatch = p.match(/^\/api\/manager\/punches\/(\d+)$/);
     if (punchMatch && method === 'PUT') {
       const x = db.punches.find((q) => q.id === Number(punchMatch[1]));
       if (!x) return err(res, 404, 'No such punch.');
-      if (b.employeeId !== undefined) x.employeeId = Number(b.employeeId);
-      if (b.siteId !== undefined) x.siteId = Number(b.siteId);
-      if (b.type) x.type = b.type;
-      if (b.ts !== undefined) x.ts = Number(b.ts);
-      if (b.note !== undefined) x.note = String(b.note);
+      const changes = {};
+      const apply = (field, val) => { if (x[field] !== val) { changes[field] = { from: x[field], to: val }; x[field] = val; } };
+      if (b.employeeId !== undefined) {
+        const eid = Number(b.employeeId);
+        if (!db.employees.find((e) => e.id === eid)) return err(res, 400, 'No such employee.');
+        apply('employeeId', eid);
+      }
+      if (b.siteId !== undefined) {
+        const sid = Number(b.siteId);
+        if (!db.sites.find((s) => s.id === sid)) return err(res, 400, 'No such site.');
+        apply('siteId', sid);
+      }
+      if (b.type !== undefined) {
+        if (!PUNCH_TYPES.includes(b.type)) return err(res, 400, 'Bad punch type.');
+        apply('type', b.type);
+      }
+      if (b.ts !== undefined) {
+        const ts = Number(b.ts);
+        if (!Number.isFinite(ts) || ts <= 0) return err(res, 400, 'Bad date/time.');
+        apply('ts', ts);
+      }
+      if (b.note !== undefined) apply('note', String(b.note));
+      // The punch keeps its original seq: recorded-order status
+      // derivation is untouched by a corrected timestamp.
+      x.editedAt = Date.now();
+      x.editedByManager = true;
+      logHistory({ ...mgrActor, entityType: 'punch', entityId: x.id, entityTitle: punchTitle(x), action: 'punch_edited', changes });
       store.save(); return ok(res, { punch: pubPunch(x) });
     }
     if (punchMatch && method === 'DELETE') {
       const x = db.punches.find((q) => q.id === Number(punchMatch[1]));
-      if (x && x.photoFile) { try { fs.unlinkSync(path.join(store.photosDir, x.photoFile)); } catch {} }
-      db.punches = db.punches.filter((q) => q.id !== Number(punchMatch[1]));
+      if (!x) return err(res, 404, 'No such punch.');
+      const snap = punchSnapshot(x);
+      const title = punchTitle(x);
+      if (x.photoFile) { try { fs.unlinkSync(path.join(store.photosDir, x.photoFile)); } catch {} }
+      db.punches = db.punches.filter((q) => q.id !== x.id);
+      logHistory({ ...mgrActor, entityType: 'punch', entityId: x.id, entityTitle: title, action: 'punch_deleted', snapshot: snap });
       store.save(); return ok(res, { ok: true });
     }
     // schedule

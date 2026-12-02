@@ -877,6 +877,140 @@ async function main() {
     check('history entries contain NO password material', !JSON.stringify(pwEntries).includes('new-pass-456') && !JSON.stringify(pwEntries).includes('third-pass-789') && !JSON.stringify(pwEntries).includes('test-pass-123'));
     check('app.js has the Setup Manager password card + recovery hint', appJs.includes('change-password') && appJs.includes('MANAGER_PASSWORD value in Render always works'));
 
+    console.log('\n— Punch corrections toolkit (edit / close shift / delete shift / audit) —');
+    const mc = cookie4; // a currently-valid manager session (post password-change section)
+    const CT = (d, s) => Date.parse(`2026-11-${d}T${s}-08:00`); // PST
+    r = await req('/api/manager/sites', { method: 'POST', cookie: mc, body: { name: 'Second Site', lat: 37.9, lng: -122.1, radiusFt: 400 } });
+    const site2 = r.data.site;
+    check('second site created for site-edit test', r.status === 200 && site2.id > 0);
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Correction Worker' } });
+    const corr = r.data.employee;
+    const corrIds = {};
+    for (const [type, t] of [['in', '08:00:00'], ['lunch_start', '12:00:00'], ['lunch_end', '12:30:00'], ['out', '17:00:00']]) {
+      r = await req('/api/manager/punches', { method: 'POST', cookie: mc, body: { employeeId: corr.id, siteId: oakwood.id, type, ts: CT('12', t), note: 'corr shift' } });
+      if (r.status === 200) corrIds[type] = r.data.punch.id;
+    }
+    check('correction-test shift built from missed-punch entries (manager-flagged)', Object.keys(corrIds).length === 4 && r.data.punch.managerEntry === true);
+    r = await req('/api/manager/payperiod?start=2026-11-01&end=2026-11-15', { cookie: mc });
+    let corrRow = r.data.employees.find((e) => e.employeeId === corr.id);
+    check('baseline pay: paid = 8.50', corrRow && corrRow.paidH === 8.5, JSON.stringify(corrRow));
+    // Full edit: time + site on the clock-out punch.
+    r = await req(`/api/manager/punches/${corrIds.out}`, { method: 'PUT', cookie: mc, body: { ts: CT('12', '18:00:00'), siteId: site2.id } });
+    check('full edit (time + site) saved with correction flags', r.status === 200 && r.data.punch.ts === CT('12', '18:00:00') && r.data.punch.siteId === site2.id && r.data.punch.editedByManager === true && !!r.data.punch.editedAt, JSON.stringify(r.data));
+    r = await req('/api/manager/payperiod?start=2026-11-01&end=2026-11-15', { cookie: mc });
+    corrRow = r.data.employees.find((e) => e.employeeId === corr.id);
+    check('edited time flows into pay period: paid = 9.50', corrRow && corrRow.paidH === 9.5, JSON.stringify(corrRow));
+    // Type edits: lunch pair becomes a break pair.
+    r = await req(`/api/manager/punches/${corrIds.lunch_start}`, { method: 'PUT', cookie: mc, body: { type: 'break_start' } });
+    const typeEdit1 = r.status === 200 && r.data.punch.type === 'break_start';
+    r = await req(`/api/manager/punches/${corrIds.lunch_end}`, { method: 'PUT', cookie: mc, body: { type: 'break_end' } });
+    check('type edits saved (lunch pair → break pair)', typeEdit1 && r.status === 200 && r.data.punch.type === 'break_end');
+    r = await req('/api/manager/payperiod?start=2026-11-01&end=2026-11-15', { cookie: mc });
+    corrRow = r.data.employees.find((e) => e.employeeId === corr.id);
+    check('type edits flow into pay: lunch 0, break 0.50, paid 10.00', corrRow && corrRow.lunchH === 0 && corrRow.breakH === 0.5 && corrRow.paidH === 10, JSON.stringify(corrRow));
+    // Validation battery.
+    r = await req(`/api/manager/punches/${corrIds.out}`, { method: 'PUT', cookie: mc, body: { type: 'bogus' } });
+    check('edit with bad type rejected (400)', r.status === 400);
+    r = await req(`/api/manager/punches/${corrIds.out}`, { method: 'PUT', cookie: mc, body: { ts: 'not-a-time' } });
+    check('edit with unparseable time rejected (400)', r.status === 400);
+    r = await req(`/api/manager/punches/${corrIds.out}`, { method: 'PUT', cookie: mc, body: { siteId: 99999 } });
+    check('edit with unknown site rejected (400)', r.status === 400);
+    r = await req(`/api/manager/punches/${corrIds.out}`, { method: 'PUT', cookie: mc, body: { employeeId: 99999 } });
+    check('edit with unknown employee rejected (400)', r.status === 400);
+    r = await req('/api/manager/punches/999999', { method: 'PUT', cookie: mc, body: { ts: CT('12', '18:00:00') } });
+    check('edit of missing punch is 404', r.status === 404);
+    r = await req('/api/manager/punches', { method: 'POST', cookie: mc, body: { employeeId: 99999, siteId: oakwood.id, type: 'in', ts: CT('12', '08:00:00') } });
+    check('missed punch with unknown employee rejected (400)', r.status === 400);
+    r = await req('/api/manager/punches', { method: 'POST', cookie: mc, body: { employeeId: corr.id, siteId: 99999, type: 'in', ts: CT('12', '08:00:00') } });
+    check('missed punch with unknown site rejected (400)', r.status === 400);
+    r = await req('/api/manager/punches', { method: 'POST', cookie: mc, body: { employeeId: corr.id, siteId: oakwood.id, type: 'in' } });
+    check('missed punch without a time rejected (400)', r.status === 400);
+    // History: the edit is logged field-by-field.
+    r = await req('/api/manager/history?entityType=punch', { cookie: mc });
+    const editEntry = r.data.history.find((h) => h.action === 'punch_edited' && h.entityId === corrIds.out);
+    check('punch edit history-logged with field-level from→to', !!editEntry && editEntry.changes.ts.from === CT('12', '17:00:00') && editEntry.changes.ts.to === CT('12', '18:00:00') && editEntry.changes.siteId.to === site2.id, JSON.stringify(editEntry));
+    check('missed-punch adds are history-logged with snapshots', r.data.history.filter((h) => h.action === 'punch_added' && h.snapshot && h.snapshot.employeeId === corr.id).length >= 4);
+    // Day detail (Pay Period drill-down).
+    r = await req(`/api/manager/day-detail?employeeId=${corr.id}&date=2026-11-12`, { cookie: mc });
+    check('day-detail returns the Nov 12 shift as one group of 4 punches', r.status === 200 && r.data.shifts.length === 1 && r.data.shifts[0].punches.length === 4 && r.data.shifts[0].key === corrIds.in, JSON.stringify(r.data).slice(0, 200));
+    check('day-detail punches carry the Manager correction flag', r.status === 200 && r.data.shifts[0].punches.find((x) => x.id === corrIds.out).editedByManager === true);
+    // Close an open shift while the employee is ON LUNCH.
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Lunch Closer' } });
+    const lc = r.data.employee;
+    await req('/api/manager/punches', { method: 'POST', cookie: mc, body: { employeeId: lc.id, siteId: oakwood.id, type: 'in', ts: CT('13', '08:00:00') } });
+    r = await req('/api/manager/punches', { method: 'POST', cookie: mc, body: { employeeId: lc.id, siteId: oakwood.id, type: 'lunch_start', ts: CT('13', '12:00:00') } });
+    const lcLunchStart = r.data.punch.id;
+    r = await req('/api/manager/board', { cookie: mc });
+    check('lunch-closer shows on site as on_lunch', r.data.onSite.some((o) => o.employee.id === lc.id && o.status === 'on_lunch'));
+    r = await req('/api/manager/clock-out', { method: 'POST', cookie: mc, body: { employeeId: lc.id, ts: CT('13', '17:00:00') } });
+    check('close shift while on lunch succeeds (manager correction, no photo)', r.status === 200 && r.data.punch.type === 'out' && r.data.punch.managerEntry === true && !r.data.punch.photoUrl, JSON.stringify(r.data));
+    r = await req('/api/manager/payperiod?start=2026-11-01&end=2026-11-15', { cookie: mc });
+    const lcRow = r.data.employees.find((e) => e.employeeId === lc.id);
+    check('open lunch ends at the out punch: gross 9, lunch 5, paid 4', lcRow && lcRow.grossH === 9 && lcRow.lunchH === 5 && lcRow.paidH === 4, JSON.stringify(lcRow));
+    r = await req('/api/manager/history?entityType=punch', { cookie: mc });
+    check('shift close is history-logged (shift_closed + snapshot)', r.data.history.some((h) => h.action === 'shift_closed' && h.snapshot && h.snapshot.employeeId === lc.id && h.snapshot.type === 'out'));
+    // Delete a single punch → pay updates; history keeps a full snapshot.
+    r = await req(`/api/manager/punches/${lcLunchStart}`, { method: 'DELETE', cookie: mc });
+    check('delete single punch succeeds', r.status === 200);
+    r = await req('/api/manager/payperiod?start=2026-11-01&end=2026-11-15', { cookie: mc });
+    const lcRow2 = r.data.employees.find((e) => e.employeeId === lc.id);
+    check('after deleting lunch_start: lunch 0, paid 9', lcRow2 && lcRow2.lunchH === 0 && lcRow2.paidH === 9, JSON.stringify(lcRow2));
+    r = await req('/api/manager/history?entityType=punch', { cookie: mc });
+    const delEntry = r.data.history.find((h) => h.action === 'punch_deleted' && h.entityId === lcLunchStart);
+    check('punch delete history-logged with full snapshot', !!delEntry && delEntry.snapshot.type === 'lunch_start' && delEntry.snapshot.employeeId === lc.id, JSON.stringify(delEntry));
+    r = await req(`/api/manager/punches/${lcLunchStart}`, { method: 'DELETE', cookie: mc });
+    check('deleting a missing punch is 404', r.status === 404);
+    // Seq invariant under corrections: move a clock-in AFTER the break_start; status must still follow recorded order.
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Seq Worker' } });
+    const seqEmp = r.data.employee;
+    r = await req(`/api/manager/employees/${seqEmp.id}/link`, { cookie: mc });
+    r = await req('/api/bind', { method: 'POST', body: { token: new URL(r.data.link).searchParams.get('me') } });
+    const seqDevice = r.data.deviceToken;
+    const spunch = (body) => req('/api/punch', { method: 'POST', device: seqDevice, body });
+    r = await spunch({ type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG });
+    const seqInId = r.data.punch.id;
+    r = await spunch({ type: 'break_start', siteId: oakwood.id, ...INSIDE, photo: JPEG });
+    const seqBreakStartTs = r.data.punch.ts;
+    r = await req(`/api/manager/punches/${seqInId}`, { method: 'PUT', cookie: mc, body: { ts: seqBreakStartTs + 3600000 } });
+    check('manager moved Seq Worker clock-in past the break_start', r.status === 200);
+    r = await req('/api/me', { device: seqDevice });
+    check('status still on_break (recorded order, not timestamp order)', r.data.status === 'on_break', JSON.stringify(r.data));
+    r = await spunch({ type: 'break_end', siteId: oakwood.id, ...INSIDE, photo: JPEG });
+    check('break_end succeeds after the time correction', r.status === 200, JSON.stringify(r.data));
+    r = await req('/api/manager/clock-out', { method: 'POST', cookie: mc, body: { employeeId: seqEmp.id, ts: Date.now() + 7200000 } });
+    check('seq-test shift closes cleanly', r.status === 200);
+    // Delete the WHOLE shift from the day view.
+    r = await req('/api/manager/punches/shift/999999', { method: 'DELETE', cookie: mc });
+    check('deleting a missing shift is 404', r.status === 404);
+    r = await req(`/api/manager/punches/shift/${corrIds.in}`, { method: 'DELETE', cookie: mc });
+    check('delete whole shift removes all 4 punches', r.status === 200 && r.data.deleted === 4, JSON.stringify(r.data));
+    r = await req(`/api/manager/day-detail?employeeId=${corr.id}&date=2026-11-12`, { cookie: mc });
+    check('day-detail is empty after the shift delete', r.status === 200 && r.data.shifts.length === 0);
+    r = await req('/api/manager/payperiod?start=2026-11-01&end=2026-11-15', { cookie: mc });
+    check('pay period no longer lists Correction Worker', !r.data.employees.find((e) => e.employeeId === corr.id));
+    r = await req('/api/manager/history?entityType=punch', { cookie: mc });
+    const shiftDelEntry = r.data.history.find((h) => h.action === 'shift_deleted' && h.entityId === corrIds.in);
+    check('whole-shift delete history-logged with all punch snapshots', !!shiftDelEntry && shiftDelEntry.snapshot.punches.length === 4, JSON.stringify(shiftDelEntry).slice(0, 200));
+    // Employees can do NONE of this.
+    r = await req(`/api/manager/punches/${corrIds.out}`, { method: 'PUT', device: techDevice, body: { ts: CT('12', '19:00:00') } });
+    check('employee device cannot edit a punch (401)', r.status === 401);
+    r = await req(`/api/manager/punches/${corrIds.out}`, { method: 'DELETE', device: techDevice });
+    check('employee device cannot delete a punch (401)', r.status === 401);
+    r = await req(`/api/manager/punches/shift/${corrIds.in}`, { method: 'DELETE', device: techDevice });
+    check('employee device cannot delete a shift (401)', r.status === 401);
+    r = await req('/api/manager/punches', { method: 'POST', device: techDevice, body: { employeeId: corr.id, siteId: oakwood.id, type: 'in', ts: CT('12', '08:00:00') } });
+    check('employee device cannot add a missed punch (401)', r.status === 401);
+    r = await req('/api/manager/clock-out', { method: 'POST', device: techDevice, body: { employeeId: corr.id } });
+    check('employee device cannot close a shift (401)', r.status === 401);
+    r = await req(`/api/manager/day-detail?employeeId=${corr.id}&date=2026-11-12`, { device: techDevice });
+    check('employee device cannot read day-detail (401)', r.status === 401);
+    r = await req(`/api/manager/day-detail?employeeId=${corr.id}&date=2026-11-12`);
+    check('day-detail requires manager login (401)', r.status === 401);
+    // Frontend wiring.
+    check('app.js has the Close shift inline form (Board, On site now)', appJs.includes('Close shift') && appJs.includes('coWhen') && appJs.includes('/api/manager/clock-out'));
+    check('app.js has the Pay Period day drill-down + delete whole shift', appJs.includes('data-ppday') && appJs.includes('/api/manager/day-detail') && appJs.includes('Delete whole shift') && appJs.includes('/api/manager/punches/shift/'));
+    check('app.js marks corrected punches with a Manager correction label', appJs.includes('Manager correction') && appJs.includes('editedByManager'));
+
     console.log('\n— Frontend serves —');
     const home = await fetch(BASE + '/');
     const html = await home.text();

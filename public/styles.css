@@ -16,6 +16,7 @@ label{font-size:13px;color:var(--muted);font-weight:600}
 .pill.open{background:#eaf2fa;color:var(--brand)}.pill.in_progress{background:#fdeec9;color:#8a6100}
 .pill.completed,.pill.reviewed{background:#d9f2e2;color:var(--ok)}.pill.cancelled{background:#f6dcd9;color:var(--bad)}
 .pill.submitted{background:#fdeec9;color:#8a6100}
+.shiftgroup{border-top:1px solid var(--line);padding:8px 0}
 .overdue{color:var(--bad);font-weight:700}
 a button{width:100%}a{text-decoration:none}
 .row{display:flex;gap:8px;align-items:center}.row>*{flex:1}.row .fix{flex:0 0 auto}

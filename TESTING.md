@@ -9,7 +9,7 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**311 checks passed, 0 failed.**
+**357 checks passed, 0 failed.**
 
 ## What was verified
 
@@ -49,6 +49,26 @@ server over HTTP the way phones and the manager browser would.
   bug):** clock in → break_start → manager edits the clock-in timestamp
   to *after* the break_start → **break_end still succeeds**, because live
   status is derived from punches in recorded order, not timestamp order.
+- **Punch corrections toolkit:** full edit of a punch (time **and** site
+  in one save) persists, stamps `editedByManager`/`editedAt`, and moves
+  the pay-period paid hours 8.50 → 9.50; editing the lunch pair's types
+  to a break pair recalculates to lunch 0 / break 0.50 / paid 10.00.
+  Invalid edits are rejected: bad type, unparseable time, unknown site,
+  unknown employee (all 400), missing punch 404. Missed-punch adds
+  validate employee/site/time the same way. **Close shift while the
+  employee is on lunch** succeeds (manager-flagged out punch, no photo)
+  and the open lunch ends at the out punch: gross 9, lunch 5, paid 4.
+  The Pay Period **day-detail** endpoint groups the day's punches into
+  one shift of 4 and carries the correction flags; **delete whole
+  shift** removes all 4 (day-detail empties, the employee leaves the
+  pay period), and deleting one punch updates pay immediately
+  (lunch 5 → 0, paid 4 → 9). Every correction lands in the history log:
+  `punch_edited` with field-level from→to (ts and siteId verified),
+  `punch_added` / `shift_closed` / `punch_deleted` / `shift_deleted`
+  with full snapshots (the shift delete snapshot holds all 4 punches).
+  An employee device token gets **401 on every correction endpoint**
+  (edit, delete punch, delete shift, add missed punch, close shift,
+  day-detail), as does a logged-out request.
 - **Outside-fence attempts & phone alerts (new):** the San Francisco
   clock-in that the geofence refuses creates **exactly one** attempt —
   the earlier missing-photo and missing-GPS refusals and all
