@@ -9,8 +9,29 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**822 checks passed, 0 failed.**
+**835 checks passed, 0 failed.**
 
+- **On Site live "time on shift":** the manager board payload
+  (`GET /api/manager/board`) now carries `shiftStart` per on-site
+  employee — the current shift's clock-in instant, taken from the
+  'in' punch `statusOf` tracks in recorded (seq) order — alongside
+  the existing `since` (the current status start: the lunch_start /
+  break_start instant when on lunch/break). Checks: a working
+  employee's `shiftStart` and `since` both equal the clock-in
+  instant; on lunch, `since` moves to the lunch start while
+  `shiftStart` stays at the clock-in; same on break; an employee
+  clocked in 26 hrs 10 min ago (yesterday) reports that exact
+  `shiftStart` — no same-day reset. The friendly formatter
+  (`fmtDuration` in `public/app.js`) is unit-tested by extracting
+  the real function from the served file and evaluating it:
+  0 → "0 min", 42/59 min, "1 hr 0 min" / "1 hr 5 min" (singular
+  hr), "3 hrs 25 min", >24h keeps accumulating ("26 hrs 10 min"),
+  partial minutes floor, negatives clamp to "0 min". Served-`app.js`
+  checks: the On Site rows render `.onsite-dur` spans via
+  `onSiteDurations` ("on shift" always, "on lunch" / "on break"
+  when applicable), and a 30-second ticker
+  (`setInterval(updateOnSiteDurations, 30000)`, started by
+  `startBoardTicker`) rewrites only those spans' text.
 - **Scheduler redesign — two team tabs, roster grid, bulk assign:**
   the single manager **Schedule** tab is replaced by **GC Schedule**
   and **Janitor Schedule** tabs in the same tab-bar position (after

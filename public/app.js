@@ -65,6 +65,44 @@ function fmtElapsed(ms) {
 setInterval(() => {
   document.querySelectorAll('.elapsed-live').forEach((el) => { el.textContent = fmtElapsed(Date.now() - Number(el.dataset.start)); });
 }, 1000);
+// Friendly elapsed duration for the manager board: "42 min",
+// "1 hr 5 min", "3 hrs 25 min" — hours keep accumulating past 24
+// ("26 hrs 10 min"), so an overnight shift shows its true length.
+function fmtDuration(ms) {
+  const mins = Math.max(0, Math.floor(ms / 60000));
+  if (mins < 60) return `${mins} min`;
+  const h = Math.floor(mins / 60), m = mins % 60;
+  return `${h} hr${h === 1 ? '' : 's'} ${m} min`;
+}
+// Live "time on shift" for the Manager On Site list: spans with
+// .onsite-dur carry data-start (epoch ms of the instant) + data-label
+// ("on shift" / "on lunch" / "on break"). A 30-second ticker rewrites
+// ONLY those spans' text — no full redraw, no scroll jump, nothing the
+// manager is doing gets clobbered. The ticker stops itself when the
+// board is no longer on screen.
+let boardTicker = null;
+function updateOnSiteDurations() {
+  const els = document.querySelectorAll('.onsite-dur');
+  if (!els.length) { if (boardTicker) { clearInterval(boardTicker); boardTicker = null; } return; }
+  const now = Date.now();
+  els.forEach((el) => { el.textContent = `${el.dataset.label} ${fmtDuration(now - Number(el.dataset.start))}`; });
+}
+function startBoardTicker() {
+  if (boardTicker) clearInterval(boardTicker);
+  boardTicker = setInterval(updateOnSiteDurations, 30000);
+}
+// The live-duration spans for one On Site row: always the shift
+// elapsed, plus the current lunch/break elapsed when on one. `since`
+// is the current status start (the lunch_start/break_start instant
+// when on lunch/break); `shiftStart` is the shift's clock-in instant.
+function onSiteDurations(o) {
+  const now = Date.now();
+  let h = '';
+  if (o.shiftStart != null) h += ` · <span class="onsite-dur" data-start="${o.shiftStart}" data-label="on shift">on shift ${fmtDuration(now - o.shiftStart)}</span>`;
+  if (o.status === 'on_lunch') h += ` · <span class="onsite-dur" data-start="${o.since}" data-label="on lunch">on lunch ${fmtDuration(now - o.since)}</span>`;
+  if (o.status === 'on_break') h += ` · <span class="onsite-dur" data-start="${o.since}" data-label="on break">on break ${fmtDuration(now - o.since)}</span>`;
+  return h;
+}
 async function setUiLang(l) {
   uiLang = l;
   localStorage.setItem('uiLang', l);
@@ -1095,7 +1133,7 @@ async function drawBoard() {
     <div class="card"><h3>On site now</h3>
       ${board.onSite.length ? board.onSite.map((o) => `<div class="row">
         ${o.clockInPhotoUrl ? `<img class="thumb" src="${o.clockInPhotoUrl}" onclick="enlarge('${o.clockInPhotoUrl}')">` : '<span class="thumb"></span>'}
-        <div><strong>${esc(o.employee.name)}</strong> — ${STATUS_LABEL_EN[o.status]} since ${fmtTime(o.since)}<br><span class="muted">${esc((sts.sites.find((s) => s.id === o.siteId) || {}).name || '')}</span></div>
+        <div><strong>${esc(o.employee.name)}</strong> — ${STATUS_LABEL_EN[o.status]} since ${fmtTime(o.since)}${onSiteDurations(o)}<br><span class="muted">${esc((sts.sites.find((s) => s.id === o.siteId) || {}).name || '')}</span></div>
         <div class="fix"><button class="small" data-clockout="${o.employee.id}">Close shift</button></div></div>
         <div id="close-${o.employee.id}"></div>`).join('') : '<p class="muted">Nobody is on the clock right now.</p>'}
     </div>
@@ -1165,6 +1203,7 @@ async function drawBoard() {
     const p = board.recent.find((x) => x.id === Number(b.dataset.editpunch));
     openPunchEditor($('#edit-' + p.id), p, emps.employees, sts.sites, drawBoard);
   }; });
+  if (board.onSite.length) startBoardTicker();
 }
 
 async function drawWorkOrders() {

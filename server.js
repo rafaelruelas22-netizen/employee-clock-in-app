@@ -1895,7 +1895,7 @@ async function handle(req, res) {
     if (p === '/api/manager/board' && method === 'GET') {
       const onSite = db.employees.filter((e) => e.active).map((e) => {
         const st = statusOf(e.id);
-        return st.status !== 'off' ? { employee: pubEmployee(e), status: st.status, since: st.since, siteId: st.siteId, clockInPhotoUrl: st.lastIn && st.lastIn.photoFile ? `/api/photos/${st.lastIn.photoFile}` : null } : null;
+        return st.status !== 'off' ? { employee: pubEmployee(e), status: st.status, since: st.since, shiftStart: st.lastIn ? st.lastIn.ts : null, siteId: st.siteId, clockInPhotoUrl: st.lastIn && st.lastIn.photoFile ? `/api/photos/${st.lastIn.photoFile}` : null } : null;
       }).filter(Boolean);
       const recent = [...db.punches].sort((a, b) => b.seq - a.seq).slice(0, 60).map(pubPunch);
       return ok(res, { onSite, recent });

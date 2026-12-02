@@ -2448,6 +2448,57 @@ async function main() {
     const appJsRep = await (await fetch(BASE + '/app.js')).text();
     check('app.js: Reports tab has Edit + Delete + the Edited by manager marker', appJsRep.includes('data-editreport') && appJsRep.includes('data-delreport') && appJsRep.includes('Edited by manager') && appJsRep.includes('Save correction'));
 
+    console.log('\n— On Site: live time on shift —');
+    // Payload: the board carries the shift's clock-in instant
+    // (shiftStart) plus `since` — the current status start, i.e. the
+    // lunch/break start instant when on one. Both come from statusOf,
+    // which walks the punches in recorded (seq) order.
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Duration Worker' } });
+    const dw = r.data.employee;
+    const dwIn = Date.now() - (3 * 3600 + 25 * 60) * 1000; // clocked in 3 hrs 25 min ago
+    r = await req('/api/manager/punches', { method: 'POST', cookie: mc, body: { employeeId: dw.id, siteId: oakwood.id, type: 'in', ts: dwIn } });
+    check('duration worker clock-in entered', r.status === 200, JSON.stringify(r.data));
+    r = await req('/api/manager/board', { cookie: mc });
+    let dwRow = r.data.onSite.find((o) => o.employee.id === dw.id);
+    check('board payload: working employee carries shiftStart = the clock-in instant', !!dwRow && dwRow.status === 'working' && dwRow.shiftStart === dwIn && dwRow.since === dwIn, JSON.stringify(dwRow));
+    const dwLunch = Date.now() - 18 * 60000; // on lunch for 18 min
+    await req('/api/manager/punches', { method: 'POST', cookie: mc, body: { employeeId: dw.id, siteId: oakwood.id, type: 'lunch_start', ts: dwLunch } });
+    r = await req('/api/manager/board', { cookie: mc });
+    dwRow = r.data.onSite.find((o) => o.employee.id === dw.id);
+    check('board payload: on lunch — since = the lunch start, shiftStart still the clock-in', !!dwRow && dwRow.status === 'on_lunch' && dwRow.since === dwLunch && dwRow.shiftStart === dwIn, JSON.stringify(dwRow));
+    const dwLunchEnd = Date.now() - 12 * 60000;
+    const dwBreak = Date.now() - 10 * 60000; // on break for 10 min
+    await req('/api/manager/punches', { method: 'POST', cookie: mc, body: { employeeId: dw.id, siteId: oakwood.id, type: 'lunch_end', ts: dwLunchEnd } });
+    await req('/api/manager/punches', { method: 'POST', cookie: mc, body: { employeeId: dw.id, siteId: oakwood.id, type: 'break_start', ts: dwBreak } });
+    r = await req('/api/manager/board', { cookie: mc });
+    dwRow = r.data.onSite.find((o) => o.employee.id === dw.id);
+    check('board payload: on break — since = the break start, shiftStart still the clock-in', !!dwRow && dwRow.status === 'on_break' && dwRow.since === dwBreak && dwRow.shiftStart === dwIn, JSON.stringify(dwRow));
+    // Overnight: clocked in 26 hrs 10 min ago (yesterday) and still on
+    // the clock — shiftStart is that exact instant, no same-day reset.
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Overnight Duration' } });
+    const ow = r.data.employee;
+    const owIn = Date.now() - (26 * 3600 + 10 * 60) * 1000;
+    await req('/api/manager/punches', { method: 'POST', cookie: mc, body: { employeeId: ow.id, siteId: oakwood.id, type: 'in', ts: owIn } });
+    r = await req('/api/manager/board', { cookie: mc });
+    const owRow = r.data.onSite.find((o) => o.employee.id === ow.id);
+    check("board payload: overnight worker's shiftStart is yesterday's clock-in (no same-day reset)", !!owRow && owRow.status === 'working' && owRow.shiftStart === owIn, JSON.stringify(owRow));
+    // Formatter unit checks — the real function, extracted from the
+    // served app.js and evaluated.
+    const appJsDur = await (await fetch(BASE + '/app.js')).text();
+    const fdMatch = appJsDur.match(/function fmtDuration\(ms\) \{[\s\S]*?\n\}/);
+    check('app.js: fmtDuration formatter present', !!fdMatch);
+    if (fdMatch) {
+      const fmtDuration = new Function(fdMatch[0] + '\nreturn fmtDuration;')();
+      const MIN = 60000;
+      check('fmtDuration: 0 → "0 min", 42 min, 59 min', fmtDuration(0) === '0 min' && fmtDuration(42 * MIN) === '42 min' && fmtDuration(59 * MIN) === '59 min', fmtDuration(42 * MIN));
+      check('fmtDuration: 1 hr 0 min / 1 hr 5 min (singular "hr")', fmtDuration(60 * MIN) === '1 hr 0 min' && fmtDuration(65 * MIN) === '1 hr 5 min', fmtDuration(65 * MIN));
+      check('fmtDuration: 3 hrs 25 min', fmtDuration((3 * 60 + 25) * MIN) === '3 hrs 25 min', fmtDuration((3 * 60 + 25) * MIN));
+      check('fmtDuration: >24h keeps accumulating hours (26 hrs 10 min)', fmtDuration((26 * 60 + 10) * MIN) === '26 hrs 10 min', fmtDuration((26 * 60 + 10) * MIN));
+      check('fmtDuration: floors partial minutes and clamps negatives', fmtDuration(90 * 1000) === '1 min' && fmtDuration(-5 * MIN) === '0 min');
+    }
+    check('app.js: On Site rows render the live duration spans (on shift + on lunch / on break)', appJsDur.includes('onsite-dur') && appJsDur.includes('onSiteDurations') && appJsDur.includes('data-label="on shift"') && appJsDur.includes('data-label="on lunch"') && appJsDur.includes('data-label="on break"'));
+    check('app.js: a 30s ticker rewrites only the duration text (updateOnSiteDurations / startBoardTicker)', appJsDur.includes('updateOnSiteDurations') && appJsDur.includes('setInterval(updateOnSiteDurations, 30000)') && appJsDur.includes('startBoardTicker'));
+
     console.log('\n— Frontend serves —');
     const home = await fetch(BASE + '/');
     const html = await home.text();

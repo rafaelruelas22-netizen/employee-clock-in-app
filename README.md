@@ -141,7 +141,13 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   site" — so the manager can see where each punch came from.
 - **Manager view** (reached only via the **`/manager`** entrance —
   see "Entry points" below): a tab bar with **On Site / Punches** (the board:
-  who's on site now, with clock-in photos; recent punches with photo
+  who's on site now, with clock-in photos and a live **time on
+  shift** on every row — "on shift 3 hrs 25 min", plus "on lunch
+  18 min" / "on break 10 min" while the person is on one — ticking
+  every 30 seconds without a page reload (the board payload carries
+  the shift's clock-in instant as `shiftStart`; overnight workers
+  still on the clock show their true elapsed, no same-day reset);
+  recent punches with photo
   thumbnails, tap to enlarge; outside-fence attempts; phone alerts; the
   Muse monitoring key), **Work Orders**, **Reports**, **Customers**,
   **Team**, **Pay Period**, **GC Schedule**, **Janitor Schedule**, **Work as GC** and **Work as Janitor**
