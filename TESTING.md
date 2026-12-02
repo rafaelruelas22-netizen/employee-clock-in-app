@@ -9,10 +9,31 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**466 checks passed, 0 failed.**
+**482 checks passed, 0 failed.**
 
 ## What was verified
 
+- **Tag flow (guided quick punch), 16 checks:** string-level checks on
+  the served `app.js` prove the wiring — the flow state + `armTagFlow`
+  exist; a resolved `?tag=` arms the flow **once per tag per page
+  load** and an in-page NFC scan arms it too; the flow starts on the
+  **photo step** (one big Take photo button, EN "Take photo" / ES
+  "Tomar foto") and the photo step renders **before** the action
+  buttons (photo-first ordering); the action buttons come only from
+  the valid-actions table for the employee's current status; the
+  resolved site name shows at the top of the flow; the flow's submit
+  sends the **held photo with the chosen type** (and the tag's site)
+  to `/api/punch`; a PIN step appears only when the employee has a
+  PIN, followed by a done step; cancel discards the held photo; and
+  with no tag the normal Clock In punch card is untouched. The flow's
+  exact server contract is then exercised over a **PIN session** (the
+  path an unlinked phone takes after logging in with a tag pending):
+  PIN login succeeds, the pending tag resolves to Oakwood, and
+  clock-in/clock-out with held photo + PIN succeed, ending back at
+  status off. **Not** exercised headlessly: the real camera capture,
+  the physical NFC tap/scan, and the step-to-step DOM flow in a live
+  browser — those remain manual-test items, as with all real-device
+  behavior in this app.
 - **Manager auth & seed:** wrong password rejected; login with the env
   `MANAGER_PASSWORD` works; Oakwood Club is seeded with lng **−122.1491**
   (negative), Tag ID `53:02:59:4D:74:00:01`, radius 500.

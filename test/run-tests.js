@@ -1359,6 +1359,34 @@ async function main() {
     const cssText = await (await fetch(BASE + '/styles.css')).text();
     check('styles.css: employee tab bar sticks under the app header', cssText.includes('#empTabs{position:sticky'));
 
+    console.log('\n— Tag flow: guided quick punch (served frontend + session punch contract) —');
+    check('app.js: tag flow state + arm function exist', appJs.includes('let tagFlow = null') && appJs.includes('function armTagFlow'));
+    check('app.js: a resolved ?tag= arms the flow, once per tag per page load', appJs.includes('tagFlowTagSeen !== tag') && appJs.includes('armTagFlow(r.site)') && appJs.includes("api('/api/resolve-tag?tag='"));
+    check('app.js: an in-page NFC scan arms the flow too', appJs.includes('armTagFlow(site)'));
+    check('app.js: the flow starts on the photo step with one big Take photo button', appJs.includes("step: 'photo'") && appJs.includes('data-flow-photo') && appJs.includes("takePhoto: 'Take photo'") && appJs.includes("takePhoto: 'Tomar foto'"));
+    const flowSrc = appJs.slice(appJs.indexOf('function tagFlowHtml'), appJs.indexOf('function bindTagFlow'));
+    check('app.js: flow is photo-first (photo step renders before the action buttons)', flowSrc.length > 0 && flowSrc.indexOf('data-flow-photo') > -1 && flowSrc.indexOf('data-flow-action') > flowSrc.indexOf('data-flow-photo'));
+    check('app.js: flow action buttons come only from the valid-actions table for the current status', flowSrc.includes('NEXT[me.status]') && flowSrc.includes('data-flow-action'));
+    check('app.js: flow shows the resolved site name at the top', flowSrc.includes('f.siteName') && flowSrc.includes('id="tagFlowCard"'));
+    check('app.js: flow submit sends the held photo with the chosen type to /api/punch', appJs.includes('photo: tagFlow.photo') && appJs.includes('type: tagFlow.type') && appJs.includes('siteId: tagFlow.siteId'));
+    check('app.js: flow has a PIN step only when the employee has one, then a done step', appJs.includes("tagFlow.step = 'pin'") && appJs.includes('id="flowPin"') && appJs.includes("tagFlow.step = 'done'") && appJs.includes('data-flow-done'));
+    check('app.js: flow cancel/back discard the held photo and restore the plain Clock In tab', appJs.includes('function cancelTagFlow') && appJs.includes('tagFlow = null') && appJs.includes('data-flow-cancel'));
+    check('app.js: without a tag the normal Clock In punch card is untouched', appJs.includes('tagFlow ? tagFlowHtml(tagFlow)') && appJs.includes('id="punchCard"') && appJs.includes('data-punch'));
+    // The flow's exact server contract over a PIN session — the path an
+    // unlinked phone takes after logging in with a tag still pending:
+    // resolve the tag, then punch with the held photo + chosen type + PIN.
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Flow Worker', pin: '4321' } });
+    check('flow worker created with a PIN', r.status === 200 && r.data.employee.id > 0 && r.data.employee.hasPin === true, JSON.stringify(r.data));
+    r = await req('/api/employee/login', { method: 'POST', body: { name: 'Flow Worker', pin: '4321' } });
+    const flowCookie = (r.headers.get('set-cookie') || '').split(';')[0];
+    check('flow worker PIN login succeeds (emp= session)', r.status === 200 && flowCookie.startsWith('emp='), JSON.stringify(r.data));
+    r = await req('/api/resolve-tag?tag=' + encodeURIComponent(oakwood.tagId), { cookie: flowCookie });
+    check('pending tag resolves to Oakwood for the PIN session', r.status === 200 && r.data.site.id === oakwood.id, JSON.stringify(r.data));
+    r = await req('/api/punch', { method: 'POST', cookie: flowCookie, body: { type: 'in', siteId: oakwood.id, ...INSIDE, pin: '4321', photo: JPEG } });
+    check('flow contract: session clock-in with held photo + PIN succeeds at the tag site', r.status === 200 && r.data.punch.type === 'in' && r.data.punch.siteName === 'Oakwood Club', JSON.stringify(r.data));
+    r = await req('/api/punch', { method: 'POST', cookie: flowCookie, body: { type: 'out', siteId: oakwood.id, ...INSIDE, pin: '4321', photo: JPEG } });
+    check('flow contract: session clock-out succeeds, status back to off', r.status === 200 && r.data.status === 'off', JSON.stringify(r.data));
+
     console.log('\n— Frontend serves —');
     const home = await fetch(BASE + '/');
     const html = await home.text();

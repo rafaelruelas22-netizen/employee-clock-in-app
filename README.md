@@ -57,6 +57,37 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   checks their **GPS against the site's geofence — outside the radius is
   refused** for every punch type, clock-in included. Distance and the
   inside/outside verdict are stored on the record.
+- **Tag flow (guided quick punch):** when a tag event resolves a site —
+  the page loads with a `?tag=` link (an NFC tag tap) or an Android
+  in-page NFC scan succeeds — and the phone is linked or a PIN session
+  exists, the **Clock In** tab automatically enters a guided flow, no
+  hunting through the page:
+  1. **Photo** — one big **Take photo** button with the site name at
+     the top. (A web page cannot open the camera without a tap, so
+     this single button is the trigger — there is no way around that
+     one tap.) Capturing the photo advances on its own; cancelling the
+     camera stays on this step, and a punch is never submitted without
+     a photo.
+  2. **Pick the action** — big buttons for **only** the actions valid
+     for the employee's current status (Clock in / Start lunch /
+     End lunch / Start break / End break / Clock out). Back/cancel
+     returns to the plain Clock In tab and discards the held photo.
+  3. **PIN** — only if the employee has one, exactly as in the manual
+     flow. On submit, GPS is read and the held photo rides along to
+     the same `/api/punch` endpoint with the same server checks —
+     outside the fence is refused and the attempt is logged with the
+     photo, as always.
+  4. **Done** — a confirmation screen ("Clocked in — Oakwood Club,
+     7:02 AM ✓"), then the app settles back to the normal Clock In tab
+     showing the updated status (the **Done** button, or a few seconds
+     on its own).
+  The flow arms **once per tag event/page load** — redraws (language
+  switch, a trip to the Manager view) never re-trigger it. Opening the
+  app from the home-screen icon (no tag) shows the normal Clock In tab
+  as always. If the phone isn't linked, the tag stays in the URL on
+  the login screen; after a successful Employee PIN login the flow
+  starts automatically with that site. The flow is the same for the
+  GC and Janitorial teams.
 - **Manager view:** a tab bar with **On Site / Punches** (the board:
   who's on site now, with clock-in photos; recent punches with photo
   thumbnails, tap to enlarge; outside-fence attempts; phone alerts; the
