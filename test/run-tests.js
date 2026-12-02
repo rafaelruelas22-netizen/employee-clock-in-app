@@ -237,8 +237,11 @@ async function main() {
 
     console.log('\n— Scheduler CRUD + validation —');
     const today = new Date().toLocaleDateString('en-CA');
+    r = await req('/api/manager/shifts', { method: 'POST', cookie, body: { employeeId: emp.id, siteId: oakwood.id, date: today, start: '08:00', end: '08:00' } });
+    check('shift with end EQUAL to start rejected (zero-length)', r.status === 400);
     r = await req('/api/manager/shifts', { method: 'POST', cookie, body: { employeeId: emp.id, siteId: oakwood.id, date: today, start: '17:00', end: '08:00' } });
-    check('shift with end before start rejected', r.status === 400);
+    check('shift with end before start is a NIGHT shift, not a rejection', r.status === 200 && r.data.shift.overnight === true && r.data.shift.durationMinutes === 900, JSON.stringify(r.data.shift));
+    await req(`/api/manager/shifts/${r.data.shift.id}`, { method: 'DELETE', cookie });
     r = await req('/api/manager/shifts', { method: 'POST', cookie, body: { employeeId: emp.id, siteId: oakwood.id, date: today, start: '08:00', end: '17:00', note: 'Gate duty' } });
     const shift = r.data.shift;
     check('shift created with names resolved', r.status === 200 && shift.employeeName === 'Test Worker' && shift.siteName === 'Oakwood Club');
@@ -292,6 +295,47 @@ async function main() {
     const schedJs = await (await fetch(BASE + '/app.js')).text();
     check('app.js: Schedule day detail has the Not scheduled section + cover caption + tappable days', schedJs.includes('Not scheduled this day') && schedJs.includes('Available to call for cover') && schedJs.includes('data-day') && schedJs.includes('drawDayDetail'));
     check('app.js: day detail edge lines (everyone scheduled / no active crew)', schedJs.includes('Everyone is scheduled this day.') && schedJs.includes('No active crew.'));
+
+    console.log('\n— Night shifts (PM → AM, ends next day) —');
+    // Dedicated employee + dates so the roster/date math is isolated.
+    r = await req('/api/manager/employees', { method: 'POST', cookie, body: { name: 'Nadia Night', team: 'gc' } });
+    const nadia = r.data.employee;
+    const nDay = '2027-02-01', nNext = '2027-02-02';
+    r = await req('/api/manager/shifts', { method: 'POST', cookie, body: { employeeId: nadia.id, siteId: oakwood.id, date: nDay, start: '22:00', end: '06:00', note: 'Night watch' } });
+    const night = r.data.shift;
+    check('10 PM → 6 AM shift created as overnight ending the next day', r.status === 200 && night.overnight === true && night.date === nDay && night.endDate === nNext, JSON.stringify(night));
+    check('night shift duration is 8h (480 min) wherever computed', night.durationMinutes === 480 && night.durationHours === 8, JSON.stringify(night));
+    // Listed once, under its START day; spills into a range that only
+    // covers the following day (for the continuation line).
+    r = await req(`/api/manager/shifts?from=${nDay}&to=${nNext}`, { cookie });
+    check('night shift listed once under its start day in a covering range', r.data.shifts.filter((s) => s.id === night.id).length === 1 && r.data.shifts.find((s) => s.id === night.id).date === nDay);
+    r = await req(`/api/manager/shifts?from=${nNext}&to=${nNext}`, { cookie });
+    check('night shift spills into a next-day-only range (continuation source)', r.data.shifts.some((s) => s.id === night.id && s.endDate === nNext));
+    // Cover list: she is busy on BOTH days; a control employee is not.
+    r = await req(`/api/manager/shifts?from=${nDay}&to=${nNext}`, { cookie });
+    check('not-scheduled excludes the night worker on the START day', !(r.data.notScheduled[nDay] || []).some((e) => e.id === nadia.id));
+    check('not-scheduled excludes the night worker on the FOLLOWING day too', !(r.data.notScheduled[nNext] || []).some((e) => e.id === nadia.id), JSON.stringify((r.data.notScheduled[nNext] || []).map((e) => e.name)));
+    check('not-scheduled still lists an uninvolved active employee on the following day', (r.data.notScheduled[nNext] || []).some((e) => e.id === zoe.id));
+    // Employee side: start-day listing carries the overnight fields.
+    r = await req(`/api/manager/employees/${nadia.id}/link`, { cookie });
+    const nadiaToken = new URL(r.data.link).searchParams.get('me');
+    r = await req('/api/bind', { method: 'POST', body: { token: nadiaToken } });
+    const nadiaDevice = r.data.deviceToken;
+    check('night worker device bound via personal link', r.status === 200 && !!nadiaDevice);
+    r = await req(`/api/me/schedule?from=${nDay}&to=${nNext}`, { device: nadiaDevice });
+    const myNight = (r.data.shifts || []).find((s) => s.id === night.id);
+    check('employee schedule shows the night shift with overnight + endDate + duration', !!myNight && myNight.overnight === true && myNight.endDate === nNext && myNight.durationMinutes === 480, JSON.stringify(myNight));
+    // Edit a same-day shift INTO an overnight one and back.
+    r = await req('/api/manager/shifts', { method: 'POST', cookie, body: { employeeId: nadia.id, siteId: oakwood.id, date: '2027-02-03', start: '09:00', end: '17:00' } });
+    const flip = r.data.shift;
+    check('same-day shift starts non-overnight with endDate = date', r.status === 200 && flip.overnight === false && flip.endDate === '2027-02-03' && flip.durationMinutes === 480);
+    r = await req(`/api/manager/shifts/${flip.id}`, { method: 'PUT', cookie, body: { employeeId: nadia.id, siteId: oakwood.id, date: '2027-02-03', start: '20:00', end: '01:00', note: flip.note || '' } });
+    check('edit into overnight: 8 PM → 1 AM stored overnight, endDate +1, 5h', r.status === 200 && r.data.shift.overnight === true && r.data.shift.endDate === '2027-02-04' && r.data.shift.durationMinutes === 300, JSON.stringify(r.data.shift));
+    r = await req(`/api/manager/shifts/${flip.id}`, { method: 'PUT', cookie, body: { employeeId: nadia.id, siteId: oakwood.id, date: '2027-02-03', start: '09:00', end: '17:00', note: '' } });
+    check('edit back to same-day clears overnight + endDate', r.status === 200 && r.data.shift.overnight === false && r.data.shift.endDate === '2027-02-03' && r.data.shift.durationMinutes === 480);
+    r = await req(`/api/manager/shifts/${flip.id}`, { method: 'PUT', cookie, body: { employeeId: nadia.id, siteId: oakwood.id, date: '2027-02-03', start: '09:00', end: '09:00', note: '' } });
+    check('edit to end == start still rejected', r.status === 400);
+    check('app.js: overnight label + continuation line + live form hint', schedJs.includes('(next day)') && schedJs.includes('night shift until') && schedJs.includes('Ends next day') && schedJs.includes('shiftRangeText') && schedJs.includes('shiftHintText') && schedJs.includes('shHint') && schedJs.includes('seHint'));
 
     console.log('\n— Pay-period math (known shift, Nov 10 2026) —');
     r = await req('/api/manager/employees', { method: 'POST', cookie, body: { name: 'Payroll Worker' } });

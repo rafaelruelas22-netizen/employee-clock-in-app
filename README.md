@@ -154,7 +154,17 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   list (every active employee with no shift anywhere that day, sorted
   by name with GC / Janitorial badges) so the manager can see at a
   glance who can be called in to cover a call-off (employees see
-  "Your schedule this week" and never see the not-scheduled list), and
+  "Your schedule this week" and never see the not-scheduled list).
+  **Night shifts** are first-class: in Add/Edit Shift an end time
+  *earlier* than the start time means the shift runs past midnight
+  and ends the **next day** (10:00 PM → 6:00 AM = 8 hrs) — the form
+  shows a live "Ends next day — 8 hrs total" hint as you type, and
+  every schedule display reads "22:00–06:00 (next day)". The shift is
+  listed under its start day; the following day's detail shows a
+  light "<Name> — night shift until 6:00 AM (started <prior day>)"
+  continuation line under its site, and the night worker counts as
+  scheduled on **both** days in the not-scheduled cover list. An end
+  time *equal* to the start time is still rejected (zero-length), and
   **Pay Period** is the pay sheet described below. Work orders and field
   reports have their **own tabs** (next section) — the **Reports** tab
   label shows the unreviewed count, e.g. "Reports (2)", when there is

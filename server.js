@@ -204,8 +204,33 @@ const pubPunch = (p) => ({
   employeeName: (db.employees.find((e) => e.id === p.employeeId) || {}).name || '(removed)',
   siteName: (db.sites.find((s) => s.id === p.siteId) || {}).name || '(removed)',
 });
+// ---------- scheduled shifts: same-day + overnight (night) ----------
+// A shift record is { date, start: 'HH:MM', end: 'HH:MM' } where date
+// is always the START day. When end < start the shift is a night
+// shift that ends the NEXT day (22:00 -> 06:00 = 8h); that is stored
+// unambiguously as overnight: true + endDate = date + 1. end == start
+// is a zero-length shift and is rejected at write time. Legacy rows
+// (written before overnight support, always end > start) derive
+// overnight = false from their times alone.
+const hmToMin = (t) => { const [h, m] = String(t || '').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+const nextDateKeyOf = (dk) => { const d = new Date(dk + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); };
+const shiftIsOvernight = (s) => s.overnight === true || (s.end && s.start && s.end < s.start);
+const shiftEndDate = (s) => s.endDate || (shiftIsOvernight(s) ? nextDateKeyOf(s.date) : s.date);
+const shiftDurationMinutes = (s) => { const d = hmToMin(s.end) - hmToMin(s.start); return d + (shiftIsOvernight(s) ? 1440 : 0); };
+// Normalize a shift write: returns { overnight, endDate } or null when
+// the times are unusable / zero-length.
+const shiftTiming = (date, start, end) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !/^\d{2}:\d{2}$/.test(start || '') || !/^\d{2}:\d{2}$/.test(end || '')) return null;
+  if (end === start) return null;
+  const overnight = end < start;
+  return { overnight, endDate: overnight ? nextDateKeyOf(date) : date };
+};
 const pubShift = (s) => ({
   ...s,
+  overnight: shiftIsOvernight(s),
+  endDate: shiftEndDate(s),
+  durationMinutes: shiftDurationMinutes(s),
+  durationHours: Math.round(shiftDurationMinutes(s) / 60 * 100) / 100,
   employeeName: (db.employees.find((e) => e.id === s.employeeId) || {}).name || '(removed)',
   siteName: (db.sites.find((x) => x.id === s.siteId) || {}).name || '(removed)',
 });
@@ -2271,7 +2296,12 @@ async function handle(req, res) {
     // schedule
     if (p === '/api/manager/shifts' && method === 'GET') {
       const from = url.searchParams.get('from'), to = url.searchParams.get('to');
-      const rows = db.shifts.filter((s) => s.date >= from && s.date <= to)
+      // Shifts are listed under their START day; a night shift that
+      // started the day before the range but spills into it is
+      // included too, so the day detail can show its early-morning
+      // continuation line.
+      const rows = db.shifts.filter((s) => (s.date >= from && s.date <= to)
+        || (shiftIsOvernight(s) && shiftEndDate(s) >= from && shiftEndDate(s) <= to && s.date < from))
         .sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)).map(pubShift);
       // Call-off coverage, per day in range: the active crew with NO
       // shift that day, so the manager sees at a tap who can be called
@@ -2284,7 +2314,10 @@ async function handle(req, res) {
         for (let i = 0; i < 62; i++) {
           const dk = d.toISOString().slice(0, 10);
           if (dk > to) break;
-          const busy = new Set(db.shifts.filter((s) => s.date === dk).map((s) => s.employeeId));
+          // Busy that day: a shift STARTING that day, or a night
+          // shift from the day before that runs into this day's
+          // early hours (they are working day 2, not free to call).
+          const busy = new Set(db.shifts.filter((s) => s.date === dk || (shiftIsOvernight(s) && shiftEndDate(s) === dk)).map((s) => s.employeeId));
           notScheduled[dk] = active.filter((e) => !busy.has(e.id))
             .map((e) => ({ id: e.id, name: e.name, team: teamOf(e) }))
             .sort((a, b) => a.name.localeCompare(b.name));
@@ -2294,8 +2327,9 @@ async function handle(req, res) {
       return ok(res, { shifts: rows, notScheduled });
     }
     if (p === '/api/manager/shifts' && method === 'POST') {
-      if (!(b.end > b.start)) return err(res, 400, 'Shift end time must be after its start time.');
-      const s = { id: store.id(), employeeId: Number(b.employeeId), siteId: Number(b.siteId), date: b.date, start: b.start, end: b.end, note: b.note || '' };
+      const timing = shiftTiming(b.date, b.start, b.end);
+      if (!timing) return err(res, 400, b.end === b.start && b.start ? 'A shift cannot end at the same time it starts.' : 'Shift needs a date, a start time, and an end time (an end earlier than the start means a night shift ending the next day).');
+      const s = { id: store.id(), employeeId: Number(b.employeeId), siteId: Number(b.siteId), date: b.date, start: b.start, end: b.end, note: b.note || '', ...timing };
       db.shifts.push(s); store.save(); return ok(res, { shift: pubShift(s) });
     }
     const shiftMatch = p.match(/^\/api\/manager\/shifts\/(\d+)$/);
@@ -2303,8 +2337,9 @@ async function handle(req, res) {
       const s = db.shifts.find((x) => x.id === Number(shiftMatch[1]));
       if (!s) return err(res, 404, 'No such shift.');
       const merged = { ...s, ...b };
-      if (!(merged.end > merged.start)) return err(res, 400, 'Shift end time must be after its start time.');
-      Object.assign(s, { employeeId: Number(merged.employeeId), siteId: Number(merged.siteId), date: merged.date, start: merged.start, end: merged.end, note: merged.note || '' });
+      const timing = shiftTiming(merged.date, merged.start, merged.end);
+      if (!timing) return err(res, 400, merged.end === merged.start ? 'A shift cannot end at the same time it starts.' : 'Shift needs a date, a start time, and an end time (an end earlier than the start means a night shift ending the next day).');
+      Object.assign(s, { employeeId: Number(merged.employeeId), siteId: Number(merged.siteId), date: merged.date, start: merged.start, end: merged.end, note: merged.note || '', ...timing });
       store.save(); return ok(res, { shift: pubShift(s) });
     }
     if (shiftMatch && method === 'DELETE') {

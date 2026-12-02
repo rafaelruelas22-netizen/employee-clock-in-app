@@ -9,8 +9,24 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**757 checks passed, 0 failed.**
+**772 checks passed, 0 failed.**
 
+- **Night shifts (PM → AM, ends next day):** a shift whose end is
+  earlier than its start is stored `overnight: true` with
+  `endDate = date + 1` and correct duration (22:00 → 06:00 = 480 min /
+  8 hrs, exposed as `durationMinutes`/`durationHours` on every shift
+  payload); end **equal** to start is still 400. Checks: overnight
+  create + fields; listed once under its start day; spills into a
+  next-day-only range query (the day detail's continuation source);
+  `notScheduled` excludes the night worker on **both** the start day
+  and the following day while an uninvolved employee is still listed;
+  the employee's own schedule carries the overnight fields; editing a
+  same-day shift into an overnight one (20:00 → 01:00 = 5 hrs,
+  endDate +1) and back clears the flag correctly; edit to
+  end == start → 400. Served-`app.js` checks: the "(next day)" label
+  (`shiftRangeText`), the "night shift until … (started …)"
+  continuation line, and the live Add/Edit form hint ("Ends next
+  day — … total", `shHint`/`seHint`).
 - **Schedule day detail — not-scheduled (call-off cover) list:** the
   manager shifts payload (`GET /api/manager/shifts`) now carries a
   `notScheduled` map: for every day in the requested range, the
@@ -214,9 +230,10 @@ server over HTTP the way phones and the manager browser would.
   PIN session alike), and a punch carrying a **wrong pin value** in the
   body still succeeds (the field is ignored, never checked). Login
   itself still requires the correct PIN (generic 401, lockout intact).
-- **Scheduler:** shift with end ≤ start **rejected**; create/update/delete
-  work; names resolve; the employee's own schedule endpoint returns their
-  shift.
+- **Scheduler:** shift with end **equal** to start rejected (an end
+  *earlier* than the start is a night shift — see the night-shift
+  section at the top); create/update/delete work; names resolve; the
+  employee's own schedule endpoint returns their shift.
 - **Pay-period math (known shift):** manager-entered punches for
   2026-11-10, 08:00–17:00 PST with lunch 12:00–12:30 and break
   15:00–15:15 → **gross 9.00, lunch 0.50, break 0.25, paid 8.50**,
