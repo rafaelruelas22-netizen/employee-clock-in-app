@@ -84,18 +84,33 @@ function deviceEmployee(req) {
 // alternative credential for the employee APIs only — it never grants
 // manager access, never creates a device binding, and never touches the
 // employee's personal link token.
-const employeeSessions = new Map(); // token -> {employeeId, expiresAt}
-function sessionEmployee(req) {
+const employeeSessions = new Map(); // token -> {employeeId, expiresAt, fieldMode?}
+function sessionRecord(req) {
   const cookie = (req.headers.cookie || '').split(';').map((s) => s.trim())
     .find((s) => s.startsWith('emp='));
   if (!cookie) return null;
   const tok = cookie.slice(4);
   const sess = employeeSessions.get(tok);
   if (!sess || sess.expiresAt < Date.now()) { employeeSessions.delete(tok); return null; }
+  return sess;
+}
+function sessionEmployee(req) {
+  const sess = sessionRecord(req);
+  if (!sess) return null;
   return db.employees.find((e) => e.active && e.id === sess.employeeId) || null;
 }
 // Employee credential for the employee APIs: device binding OR PIN session.
 const currentEmployee = (req) => deviceEmployee(req) || sessionEmployee(req);
+// Field-work sessions are ordinary employee sessions minted by the
+// manager for his own field profile (POST /api/manager/field-session).
+// They carry a mode — 'gc' or 'janitor' — that shapes THIS session's
+// work-order access exactly the way a team would, without touching the
+// record's team or any real employee's access.
+const fieldModeOf = (req) => { const s = sessionRecord(req); return s && s.fieldMode ? s.fieldMode : null; };
+// Work-order gate for the employee routes: a Janitorial-team employee
+// is always blocked, and so is a field session in janitor mode (even
+// when the field profile's record is GC team — the mode is the point).
+const woBlocked = (req, emp) => isJanitorial(emp) || fieldModeOf(req) === 'janitor';
 // PIN login lockout: after 5 consecutive wrong PINs for one employee,
 // PIN login for that employee locks for 5 minutes.
 const pinLoginFails = new Map(); // employeeId -> {count, lockedUntil}
@@ -147,7 +162,17 @@ const pubEmployee = (e) => ({ id: e.id, name: e.name, role: e.role || '', team: 
 // enforcement stays server-side (isJanitorial above) regardless of
 // what any client does with the flag. Manager endpoints keep using
 // pubEmployee, which does carry the team for Setup → Crew.
-const pubEmployeeSelf = (e) => ({ id: e.id, name: e.name, role: e.role || '', active: e.active, hasPin: !!e.pinHash, lang: e.lang || 'en', canWorkOrders: !isJanitorial(e) });
+const pubEmployeeSelf = (e, canWorkOrders) => ({ id: e.id, name: e.name, role: e.role || '', active: e.active, hasPin: !!e.pinHash, lang: e.lang || 'en', canWorkOrders: canWorkOrders !== undefined ? canWorkOrders : !isJanitorial(e) });
+// The employee payload for THIS request. A field-work session reports
+// canWorkOrders from its MODE (GC mode -> work orders shown, janitor
+// mode -> hidden) and carries fieldMode so the client can render the
+// field-work banner. Regular sessions (device link, PIN login) keep
+// the team-derived shape with no fieldMode key at all.
+function selfPayloadFor(req, e) {
+  const mode = fieldModeOf(req);
+  if (!mode) return pubEmployeeSelf(e);
+  return { ...pubEmployeeSelf(e, mode === 'gc'), fieldMode: mode };
+}
 // Sites carry their customer's NAME for display (employee payloads
 // included) — never the customer's contact details, which stay
 // manager-only on the customer record itself.
@@ -164,6 +189,31 @@ const pubShift = (s) => ({
   siteName: (db.sites.find((x) => x.id === s.siteId) || {}).name || '(removed)',
 });
 const baseUrl = (req) => PUBLIC_BASE_URL || `http://${req.headers.host}`;
+
+// ---------- employee payload builders ----------
+// The exact shape GET /api/me returns, built for an employee record.
+// opts.self overrides the employee sub-payload (a field-work session
+// reports its mode there) and opts.woAccess overrides whether a running
+// job session is surfaced (work-order access for this request).
+function mePayloadFor(emp, opts = {}) {
+  const st = statusOf(emp.id);
+  const today = localDateKey(Date.now(), TIMEZONE);
+  const mine = db.punches.filter((x) => x.employeeId === emp.id)
+    .filter((x) => localDateKey(x.ts, TIMEZONE) === today)
+    .sort((a, b) => a.seq - b.seq).map(pubPunch);
+  const active = activeSessionFor(emp.id);
+  const activeWo = active ? db.workOrders.find((w) => w.id === active.workOrderId) : null;
+  const woAccess = opts.woAccess !== undefined ? opts.woAccess : !isJanitorial(emp);
+  return {
+    employee: opts.self || pubEmployeeSelf(emp),
+    status: st.status, statusSince: st.since, siteId: st.siteId, todaysPunches: mine,
+    // Employees without work-order access (Janitorial team, or a field
+    // session in janitor mode) do not see a job session — e.g. one left
+    // running from before a team switch (the manager closes it from
+    // the WO view).
+    activeJobSession: (woAccess && active) ? { id: active.id, workOrderId: active.workOrderId, workOrderTitle: activeWo ? activeWo.title : '(removed)', since: active.startAt } : null,
+  };
+}
 
 function addPunch({ employeeId, siteId, type, ts, note, photoFile, distanceFt, withinFence, managerEntry }) {
   const p = {
@@ -942,7 +992,7 @@ async function handle(req, res) {
   }
   if (p === '/api/employee/session' && method === 'GET') {
     const emp = sessionEmployee(req);
-    return ok(res, { authed: !!emp, employee: emp ? pubEmployeeSelf(emp) : null });
+    return ok(res, { authed: !!emp, employee: emp ? selfPayloadFor(req, emp) : null });
   }
 
   // ----- employee endpoints (device token OR PIN-login session) -----
@@ -973,21 +1023,7 @@ async function handle(req, res) {
       return ok(res, { site: pubSite(site), tapAt: tap.at });
     }
     if (p === '/api/me') {
-      const st = statusOf(emp.id);
-      const today = localDateKey(Date.now(), TIMEZONE);
-      const mine = db.punches.filter((x) => x.employeeId === emp.id)
-        .filter((x) => localDateKey(x.ts, TIMEZONE) === today)
-        .sort((a, b) => a.seq - b.seq).map(pubPunch);
-      const active = activeSessionFor(emp.id);
-      const activeWo = active ? db.workOrders.find((w) => w.id === active.workOrderId) : null;
-      return ok(res, {
-        employee: pubEmployeeSelf(emp),
-        status: st.status, statusSince: st.since, siteId: st.siteId, todaysPunches: mine,
-        // Janitorial employees have no work-order access, so a job
-        // session left running from before a team switch is not
-        // surfaced to them (the manager closes it from the WO view).
-        activeJobSession: (!isJanitorial(emp) && active) ? { id: active.id, workOrderId: active.workOrderId, workOrderTitle: activeWo ? activeWo.title : '(removed)', since: active.startAt } : null,
-      });
+      return ok(res, mePayloadFor(emp, { self: selfPayloadFor(req, emp), woAccess: !woBlocked(req, emp) }));
     }
     if (p === '/api/me/lang' && method === 'PUT') {
       const b = await readBody(req);
@@ -1118,16 +1154,16 @@ async function handle(req, res) {
       const kind = url.searchParams.get('kind');
       // Janitorial: work-order drafts are work-order access — refused.
       // Report drafts (workOrderId null) stay available to everyone.
-      if (isJanitorial(emp) && woId) return err(res, 403, 'Work orders are not available for the Janitorial team.');
+      if (woBlocked(req, emp) && woId) return err(res, 403, 'Work orders are not available for the Janitorial team.');
       let rows = db.drafts.filter((d) => d.employeeId === emp.id);
-      if (isJanitorial(emp)) rows = rows.filter((d) => d.workOrderId == null);
+      if (woBlocked(req, emp)) rows = rows.filter((d) => d.workOrderId == null);
       if (woId) rows = rows.filter((d) => d.workOrderId === Number(woId));
       if (kind) rows = rows.filter((d) => d.kind === kind);
       return ok(res, { drafts: rows.map(pubDraft) });
     }
     if (p === '/api/me/drafts' && method === 'PUT') {
       const b = await readBody(req);
-      if (isJanitorial(emp) && b.workOrderId) return err(res, 403, 'Work orders are not available for the Janitorial team.');
+      if (woBlocked(req, emp) && b.workOrderId) return err(res, 403, 'Work orders are not available for the Janitorial team.');
       if (!['completion', 'receipt', 'report'].includes(b.kind)) return err(res, 400, 'Bad draft kind.');
       if (!b.fields || typeof b.fields !== 'object' || Array.isArray(b.fields)) return err(res, 400, 'Draft fields must be an object.');
       if (JSON.stringify(b.fields).length > 20000) return err(res, 400, 'Draft is too large.');
@@ -1145,7 +1181,7 @@ async function handle(req, res) {
     }
     if (p === '/api/me/drafts' && method === 'DELETE') {
       const woId = url.searchParams.get('workOrderId') ? Number(url.searchParams.get('workOrderId')) : null;
-      if (isJanitorial(emp) && woId) return err(res, 403, 'Work orders are not available for the Janitorial team.');
+      if (woBlocked(req, emp) && woId) return err(res, 403, 'Work orders are not available for the Janitorial team.');
       const kind = url.searchParams.get('kind');
       db.drafts = db.drafts.filter((d) => !(d.employeeId === emp.id && d.workOrderId === woId && d.kind === kind));
       store.save();
@@ -1157,14 +1193,14 @@ async function handle(req, res) {
     // every WO action is refused 403 — for device tokens and PIN
     // sessions alike, since both resolve through currentEmployee().
     if (p === '/api/me/work-orders' && method === 'GET') {
-      if (isJanitorial(emp)) return ok(res, { workOrders: [] });
+      if (woBlocked(req, emp)) return ok(res, { workOrders: [] });
       const mine = db.workOrders.filter((w) => isAssigned(w, emp.id))
         .sort((a, b) => b.seq - a.seq).map((w) => pubWorkOrder(w, false, emp.lang));
       return ok(res, { workOrders: mine });
     }
     const myWoRcpt = p.match(/^\/api\/me\/work-orders\/(\d+)\/receipts\/(\d+)$/);
     if (myWoRcpt && method === 'DELETE') {
-      if (isJanitorial(emp)) return err(res, 403, 'Work orders are not available for the Janitorial team.');
+      if (woBlocked(req, emp)) return err(res, 403, 'Work orders are not available for the Janitorial team.');
       const receipt = db.receipts.find((r) => r.id === Number(myWoRcpt[2]) && r.workOrderId === Number(myWoRcpt[1]));
       if (!receipt) return err(res, 404, 'No such receipt.');
       if (receipt.employeeId !== emp.id) return err(res, 403, 'You can only delete receipts you added.');
@@ -1178,7 +1214,7 @@ async function handle(req, res) {
     }
     const myWoNewRcpt = p.match(/^\/api\/me\/work-orders\/(\d+)\/receipts$/);
     if (myWoNewRcpt && method === 'POST') {
-      if (isJanitorial(emp)) return err(res, 403, 'Work orders are not available for the Janitorial team.');
+      if (woBlocked(req, emp)) return err(res, 403, 'Work orders are not available for the Janitorial team.');
       const wo = db.workOrders.find((w) => w.id === Number(myWoNewRcpt[1]));
       if (!wo || !isAssigned(wo, emp.id)) return err(res, 404, 'No such work order.');
       const b = await readBody(req);
@@ -1192,7 +1228,7 @@ async function handle(req, res) {
     }
     const myWoAction = p.match(/^\/api\/me\/work-orders\/(\d+)\/(start|complete|job-in|job-out)$/);
     if (myWoAction && method === 'POST') {
-      if (isJanitorial(emp)) return err(res, 403, 'Work orders are not available for the Janitorial team.');
+      if (woBlocked(req, emp)) return err(res, 403, 'Work orders are not available for the Janitorial team.');
       const wo = db.workOrders.find((w) => w.id === Number(myWoAction[1]));
       if (!wo || !isAssigned(wo, emp.id)) return err(res, 404, 'No such work order.');
       const action = myWoAction[2];
@@ -1286,7 +1322,7 @@ async function handle(req, res) {
     }
     const myWoPhotos = p.match(/^\/api\/me\/work-orders\/(\d+)\/photos$/);
     if (myWoPhotos && method === 'POST') {
-      if (isJanitorial(emp)) return err(res, 403, 'Work orders are not available for the Janitorial team.');
+      if (woBlocked(req, emp)) return err(res, 403, 'Work orders are not available for the Janitorial team.');
       const wo = db.workOrders.find((w) => w.id === Number(myWoPhotos[1]));
       if (!wo || !isAssigned(wo, emp.id)) return err(res, 404, 'No such work order.');
       const b = await readBody(req);
@@ -1297,7 +1333,7 @@ async function handle(req, res) {
     }
     const myWoPhotoDel = p.match(/^\/api\/me\/work-orders\/(\d+)\/photos\/(\d+)$/);
     if (myWoPhotoDel && method === 'DELETE') {
-      if (isJanitorial(emp)) return err(res, 403, 'Work orders are not available for the Janitorial team.');
+      if (woBlocked(req, emp)) return err(res, 403, 'Work orders are not available for the Janitorial team.');
       const photo = db.woPhotos.find((x) => x.id === Number(myWoPhotoDel[2]) && x.workOrderId === Number(myWoPhotoDel[1]));
       if (!photo) return err(res, 404, 'No such photo.');
       if (photo.employeeId !== emp.id) return err(res, 403, 'You can only delete photos you added.');
@@ -1308,7 +1344,7 @@ async function handle(req, res) {
     }
     const myWoDetail = p.match(/^\/api\/me\/work-orders\/(\d+)$/);
     if (myWoDetail && method === 'GET') {
-      if (isJanitorial(emp)) return err(res, 404, 'No such work order.');
+      if (woBlocked(req, emp)) return err(res, 404, 'No such work order.');
       const wo = db.workOrders.find((w) => w.id === Number(myWoDetail[1]));
       if (!wo || !isAssigned(wo, emp.id)) return err(res, 404, 'No such work order.');
       return ok(res, { workOrder: pubWorkOrder(wo, true, emp.lang) });
@@ -1340,7 +1376,7 @@ async function handle(req, res) {
     // for records they created before a team switch. Punch, attempt and
     // field-report photos are unaffected.
     const woRelated = !!(receipt || woGallery || woPhoto || woRef);
-    const empWoBlocked = !!emp && woRelated && isJanitorial(emp);
+    const empWoBlocked = !!emp && woRelated && woBlocked(req, emp);
     const isOwner = !!emp && !empWoBlocked && ownerId != null && emp.id === ownerId;
     const isRefAssignee = !!emp && !empWoBlocked && !!woRef && isAssigned(woRef, emp.id);
     if (!managerAuthed(req) && !isOwner && !isRefAssignee) return err(res, 401, 'Not authorized.');
@@ -1409,6 +1445,51 @@ async function handle(req, res) {
       db.settings.workweekStart = w;
       store.save();
       return ok(res, { workweekStart: w });
+    }
+    // ----- field work profile + field sessions -----
+    // The field profile is the manager's OWN employee record (one
+    // record for both modes): when he works in the field through the
+    // Work as GC / Work as Janitor tabs, his punches, reports, job
+    // time and hours land on this single record — never split.
+    if (p === '/api/manager/field-profile' && method === 'GET') {
+      const emp = db.employees.find((e) => e.id === db.settings.fieldEmployeeId) || null;
+      return ok(res, {
+        fieldEmployee: emp ? pubEmployee(emp) : null,
+        employees: db.employees.filter((e) => e.active).map(pubEmployee),
+      });
+    }
+    if (p === '/api/manager/field-profile' && method === 'POST') {
+      let emp = null;
+      if (b.employeeId) {
+        emp = db.employees.find((e) => e.id === Number(b.employeeId) && e.active) || null;
+        if (!emp) return err(res, 400, 'Pick one of your active employees.');
+      } else if (b.name && String(b.name).trim()) {
+        // Created on the GC team so work orders can work in GC mode.
+        emp = { id: store.id(), name: String(b.name).trim(), role: '', team: 'gc', active: true, lang: 'en', pinHash: null, linkToken: newToken(), deviceTokens: [] };
+        db.employees.push(emp);
+      } else {
+        return err(res, 400, 'Pick an existing employee, or type a name to create your field profile.');
+      }
+      db.settings.fieldEmployeeId = emp.id;
+      store.save();
+      return ok(res, { fieldEmployee: pubEmployee(emp) });
+    }
+    // Mint a field-work session: a NORMAL employee session (emp=
+    // cookie, same store as PIN-login sessions) bound to the field
+    // profile and stamped with the mode. From here the regular
+    // employee endpoints do everything — punches under the real rules
+    // (photo, GPS fence, tag tap; managerEntry stays false), reports,
+    // schedule, hours, and work orders per the mode (woBlocked treats
+    // a janitor-mode field session exactly like a Janitorial employee).
+    if (p === '/api/manager/field-session' && method === 'POST') {
+      if (!['gc', 'janitor'].includes(b.mode)) return err(res, 400, 'Mode must be "gc" or "janitor".');
+      const emp = db.employees.find((e) => e.id === db.settings.fieldEmployeeId && e.active);
+      if (!emp) return send(res, 400, { error: 'Set your field work profile first (Manager → Setup → Field work profile).', code: 'no_field_profile' });
+      const tok = newToken();
+      employeeSessions.set(tok, { employeeId: emp.id, expiresAt: Date.now() + 12 * 3600000, fieldMode: b.mode });
+      logHistory({ ...mgrActor, entityType: 'manager', entityId: emp.id, entityTitle: emp.name, action: 'field_session_started', changes: { mode: { from: null, to: b.mode } } });
+      store.save();
+      return send(res, 200, { employee: { ...pubEmployeeSelf(emp, b.mode === 'gc'), fieldMode: b.mode }, mode: b.mode }, { 'Set-Cookie': `emp=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=43200` });
     }
     // employees
     if (p === '/api/manager/employees' && method === 'GET') return ok(res, { employees: db.employees.map(pubEmployee) });

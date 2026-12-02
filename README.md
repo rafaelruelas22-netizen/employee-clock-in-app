@@ -122,7 +122,8 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   who's on site now, with clock-in photos; recent punches with photo
   thumbnails, tap to enlarge; outside-fence attempts; phone alerts; the
   Muse monitoring key), **Work Orders**, **Reports**, **Customers**,
-  **Pay Period**, **Schedule**, and **Setup**. The board also has the
+  **Pay Period**, **Schedule**, **Work as GC** and **Work as Janitor**
+  (field-work modes — see "Field work" below), and **Setup**. The board also has the
   full punch-correction toolkit (next bullet). Employee and site editing
   lives in **Setup**; the **Schedule** tab is a Mon–Sun week with
   add/edit/remove shifts (employees see "Your schedule this week"), and
@@ -449,6 +450,47 @@ All tab names have EN + ES labels.
   `MANAGER_PASSWORD` on the host (Render → service → Environment),
   redeploy, log in with that value, then set a new in-app password in
   Setup → Manager password.
+
+## Field work: Work as GC / Work as Janitor (manager tabs)
+
+The manager can also do field work **as an employee** — through the
+normal employee flows and rules, not backend overrides (the overrides
+on the Board and Pay Period tabs stay available too).
+
+- **One field profile:** field work runs through a single employee
+  record of the manager's own, stored as `settings.fieldEmployeeId`.
+  Set it up the first time either field tab is opened, or any time in
+  **Setup → Field work profile**: pick an existing employee record as
+  "me", or create one on the spot with a name (created on the **GC
+  team** so work orders can work). His punches, reports, job time and
+  hours always land on this one record, in both modes — there is no
+  split payroll identity.
+- **Two tabs, two modes:** **Work as GC** and **Work as Janitor** sit
+  in the manager tab bar before Setup. Entering one mints a normal
+  employee session (`POST /api/manager/field-session`, manager login
+  required) bound to the field profile and stamped with the mode, then
+  renders the real employee UI inside the manager view under a
+  **Field work** banner with an **Exit field work** button (which ends
+  the session and returns to the Board).
+- **GC mode** is the full employee experience, including the Work
+  Orders tab — assign work orders to the field profile like any GC
+  employee and work them end to end (job clock, receipts, Mark
+  completed). **Janitor mode** renders the janitorial experience for
+  the same record: no Work Orders tab, and the server treats the
+  session's work-order requests exactly like a Janitorial employee's
+  (list empty, detail 404, actions 403) — the mode is stored on the
+  session server-side, so it cannot be bypassed from the client. Mode
+  is per-session: a GC session and a janitor session for the same
+  record do not leak into each other.
+- **Janitorial-record warning:** if the field profile's record is on
+  the Janitorial team, the team rule still wins — work orders stay
+  blocked for that record even in GC mode until its team is changed in
+  Setup → Crew. The setup form and the field tab both say so plainly.
+- **Not overrides:** field-mode punches are ordinary employee punches
+  (`managerEntry` stays false, no MANAGER OVERRIDE label) with the
+  photo, GPS-fence and fresh-tag-tap rules enforced exactly as for
+  the crew. Entering a mode is history-logged as
+  `field_session_started` (manager entity, with the mode).
 
 ## History / audit log (manager only)
 

@@ -1547,6 +1547,121 @@ async function main() {
       check('...and the fresh tap authorizes the clock-in', r2.status === 200, JSON.stringify(r2.data));
     } finally { child2.kill(); }
 
+    console.log('\n— Field work modes (manager works as an employee) —');
+    // No profile yet: the profile reads null and minting is refused.
+    r = await req('/api/manager/field-profile', { cookie: mc });
+    check('field profile starts unset', r.status === 200 && r.data.fieldEmployee === null, JSON.stringify(r.data));
+    r = await req('/api/manager/field-session', { method: 'POST', cookie: mc, body: { mode: 'gc' } });
+    check('field-session without a profile → 400 no_field_profile', r.status === 400 && r.data.code === 'no_field_profile', JSON.stringify(r.data));
+    r = await req('/api/manager/field-session', { method: 'POST', body: { mode: 'gc' } });
+    check('field-session without manager login → 401', r.status === 401);
+    r = await req('/api/manager/field-session', { method: 'POST', cookie: empCookie, body: { mode: 'gc' } });
+    check('field-session with an EMPLOYEE credential → 401 (manager only)', r.status === 401);
+    r = await req('/api/manager/field-profile', { method: 'POST', cookie: mc, body: {} });
+    check('field-profile with neither employeeId nor name → 400', r.status === 400);
+    // Create the profile on the spot (lands on the GC team).
+    r = await req('/api/manager/field-profile', { method: 'POST', cookie: mc, body: { name: 'Rafael Field' } });
+    const fieldEmp = r.data.fieldEmployee;
+    check('field profile created on the GC team', r.status === 200 && !!fieldEmp && fieldEmp.team === 'gc' && fieldEmp.name === 'Rafael Field', JSON.stringify(r.data));
+    r = await req('/api/manager/field-profile', { cookie: mc });
+    check('field profile persists in settings', r.status === 200 && r.data.fieldEmployee.id === fieldEmp.id);
+    // Mint a GC-mode field session.
+    r = await req('/api/manager/field-session', { method: 'POST', cookie: mc, body: { mode: 'bogus' } });
+    check('field-session with a bad mode → 400', r.status === 400);
+    r = await req('/api/manager/field-session', { method: 'POST', cookie: mc, body: { mode: 'gc' } });
+    const fieldCookie = (r.headers.get('set-cookie') || '').split(';')[0];
+    check('GC field session minted (emp= cookie, mode in payload)', r.status === 200 && fieldCookie.startsWith('emp=') && r.data.mode === 'gc' && r.data.employee.fieldMode === 'gc' && r.data.employee.canWorkOrders === true, JSON.stringify(r.data));
+    r = await req('/api/employee/session', { cookie: fieldCookie });
+    check('field session reads back via /api/employee/session with its mode', r.status === 200 && r.data.authed === true && r.data.employee.fieldMode === 'gc');
+    r = await req('/api/me', { cookie: fieldCookie });
+    check('/api/me for the field session: same record, GC mode, work orders on', r.status === 200 && r.data.employee.id === fieldEmp.id && r.data.employee.fieldMode === 'gc' && r.data.employee.canWorkOrders === true && !('team' in r.data.employee), JSON.stringify(r.data.employee));
+    // Entering field mode is history-logged.
+    r = await req('/api/manager/history?entityType=manager', { cookie: mc });
+    check('field_session_started is history-logged with the mode', r.data.history.some((h) => h.action === 'field_session_started' && h.entityId === fieldEmp.id && h.changes && h.changes.mode && h.changes.mode.to === 'gc'), JSON.stringify(r.data.history.slice(0, 3)));
+    // Punches under the REAL rules: tap + photo + fence at Oakwood.
+    r = await req('/api/punch', { method: 'POST', cookie: fieldCookie, body: { siteId: oakwood.id, type: 'in', photo: JPEG, ...INSIDE } });
+    check('field clock-in without a tag tap → 403 tag_tap_required (real rules)', r.status === 403 && r.data.code === 'tag_tap_required', JSON.stringify(r.data));
+    await req('/api/tag-tap', { method: 'POST', cookie: fieldCookie, body: { tag: oakwood.tagId } });
+    r = await req('/api/punch', { method: 'POST', cookie: fieldCookie, body: { siteId: oakwood.id, type: 'in', photo: JPEG, ...INSIDE } });
+    check('field clock-in with tap + photo + fence succeeds', r.status === 200 && r.data.punch.employeeId === fieldEmp.id, JSON.stringify(r.data));
+    check('field punch is a NORMAL employee punch (managerEntry false, no override)', r.data.punch.managerEntry === false);
+    r = await req('/api/punch', { method: 'POST', cookie: fieldCookie, body: { siteId: oakwood.id, type: 'out', ...INSIDE } });
+    check('field clock-out without a photo refused (rules enforced)', r.status === 400);
+    await req('/api/tag-tap', { method: 'POST', cookie: fieldCookie, body: { tag: oakwood.tagId } });
+    r = await req('/api/punch', { method: 'POST', cookie: fieldCookie, body: { siteId: oakwood.id, type: 'out', photo: JPEG, ...INSIDE } });
+    check('field clock-out succeeds', r.status === 200 && r.data.status === 'off');
+    // Reports file fine in field mode.
+    r = await req('/api/reports', { method: 'POST', cookie: fieldCookie, body: { siteId: oakwood.id, title: 'Field report from the boss', body: 'Filed from field mode.', photos: [] } });
+    check('field session can file a field report', r.status === 200 && r.data.report.employeeId === fieldEmp.id, JSON.stringify(r.data));
+    // GC mode: a work order assigned to the field profile can be worked end to end.
+    r = await req('/api/manager/work-orders', { method: 'POST', cookie: mc, body: { siteId: oakwood.id, title: 'Field-mode job', assignedEmployeeId: fieldEmp.id } });
+    const fieldWo = r.data.workOrder;
+    check('manager creates a WO assigned to the field profile', r.status === 200 && !!fieldWo, JSON.stringify(r.data));
+    r = await req('/api/me/work-orders', { cookie: fieldCookie });
+    check('GC field session sees the assigned WO', r.status === 200 && r.data.workOrders.some((w) => w.id === fieldWo.id));
+    r = await req(`/api/me/work-orders/${fieldWo.id}/job-in`, { method: 'POST', cookie: fieldCookie, body: { ...INSIDE } });
+    check('GC field session job-in works', r.status === 200 && !!r.data.session, JSON.stringify(r.data));
+    r = await req(`/api/me/work-orders/${fieldWo.id}/job-out`, { method: 'POST', cookie: fieldCookie, body: {} });
+    check('GC field session job-out works', r.status === 200 && !!r.data.session.endAt);
+    r = await req(`/api/me/work-orders/${fieldWo.id}/complete`, { method: 'POST', cookie: fieldCookie, body: { note: 'Done it myself in the field.' } });
+    check('GC field session can complete the WO via Mark completed', r.status === 200 && r.data.workOrder.status === 'completed' && r.data.workOrder.completedBy === 'Rafael Field', JSON.stringify(r.data));
+    // Janitor mode: a SECOND session for the same record — WOs are
+    // blocked exactly like a Janitorial employee, punches/reports work,
+    // and everything lands on the same single record.
+    r = await req('/api/manager/field-session', { method: 'POST', cookie: mc, body: { mode: 'janitor' } });
+    const janFieldCookie = (r.headers.get('set-cookie') || '').split(';')[0];
+    check('janitor field session minted (mode in payload)', r.status === 200 && janFieldCookie.startsWith('emp=') && r.data.employee.fieldMode === 'janitor' && r.data.employee.canWorkOrders === false, JSON.stringify(r.data));
+    r = await req('/api/me', { cookie: janFieldCookie });
+    check('janitor-mode /api/me: SAME record, canWorkOrders false', r.status === 200 && r.data.employee.id === fieldEmp.id && r.data.employee.canWorkOrders === false && r.data.employee.fieldMode === 'janitor');
+    r = await req('/api/me/work-orders', { cookie: janFieldCookie });
+    check('janitor-mode WO list is empty', r.status === 200 && r.data.workOrders.length === 0, JSON.stringify(r.data));
+    r = await req(`/api/me/work-orders/${fieldWo.id}`, { cookie: janFieldCookie });
+    check('janitor-mode WO detail → 404', r.status === 404);
+    r = await req(`/api/me/work-orders/${fieldWo.id}/job-in`, { method: 'POST', cookie: janFieldCookie, body: {} });
+    check('janitor-mode WO job-in → 403', r.status === 403);
+    r = await req('/api/me/drafts', { cookie: janFieldCookie });
+    check('janitor-mode drafts show no WO drafts', r.status === 200 && r.data.drafts.every((d) => d.workOrderId == null));
+    await req('/api/tag-tap', { method: 'POST', cookie: janFieldCookie, body: { tag: oakwood.tagId } });
+    r = await req('/api/punch', { method: 'POST', cookie: janFieldCookie, body: { siteId: oakwood.id, type: 'in', photo: JPEG, ...INSIDE } });
+    check('janitor-mode punch works and lands on the SAME record', r.status === 200 && r.data.punch.employeeId === fieldEmp.id && r.data.punch.managerEntry === false, JSON.stringify(r.data));
+    await req('/api/tag-tap', { method: 'POST', cookie: janFieldCookie, body: { tag: oakwood.tagId } });
+    r = await req('/api/punch', { method: 'POST', cookie: janFieldCookie, body: { siteId: oakwood.id, type: 'out', photo: JPEG, ...INSIDE } });
+    check('janitor-mode clock-out works', r.status === 200 && r.data.status === 'off');
+    r = await req('/api/reports', { method: 'POST', cookie: janFieldCookie, body: { siteId: oakwood.id, title: 'Janitor-mode report', body: 'Reports still work in janitor mode.', photos: [] } });
+    check('janitor-mode field session can file a report', r.status === 200);
+    // Mode is per-session: the GC session minted earlier is unaffected.
+    r = await req('/api/me/work-orders', { cookie: fieldCookie });
+    check('GC field session still sees WOs after the janitor session was minted (per-session mode)', r.status === 200 && r.data.workOrders.some((w) => w.id === fieldWo.id));
+    r = await req('/api/me', { cookie: fieldCookie });
+    check('GC field session still reports GC mode', r.status === 200 && r.data.employee.fieldMode === 'gc' && r.data.employee.canWorkOrders === true);
+    // Exit clears the session.
+    r = await req('/api/employee/logout', { method: 'POST', cookie: janFieldCookie });
+    check('field logout succeeds', r.status === 200);
+    r = await req('/api/me', { cookie: janFieldCookie });
+    check('after exit the field session is dead', r.status === 401);
+    // Picking an existing JANITORIAL employee as the profile: the pick
+    // works, but the server team rule still blocks work orders for that
+    // record even in GC mode (the client shows the warning).
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Janitor Profile Pick', team: 'janitorial' } });
+    const janPick = r.data.employee;
+    r = await req('/api/manager/field-profile', { method: 'POST', cookie: mc, body: { employeeId: janPick.id } });
+    check('field profile can be switched to an existing employee', r.status === 200 && r.data.fieldEmployee.id === janPick.id && r.data.fieldEmployee.team === 'janitorial');
+    r = await req('/api/manager/field-session', { method: 'POST', cookie: mc, body: { mode: 'gc' } });
+    const janPickCookie = (r.headers.get('set-cookie') || '').split(';')[0];
+    check('GC-mode session for a janitorial record still mints', r.status === 200 && janPickCookie.startsWith('emp='));
+    r = await req('/api/me/work-orders', { cookie: janPickCookie });
+    check('…but its WO list stays empty (team rule beats mode for the record)', r.status === 200 && r.data.workOrders.length === 0);
+    r = await req(`/api/me/work-orders/${fieldWo.id}/job-in`, { method: 'POST', cookie: janPickCookie, body: {} });
+    check('…and WO actions stay 403 for that record', r.status === 403);
+    await req('/api/employee/logout', { method: 'POST', cookie: janPickCookie });
+    r = await req('/api/manager/field-profile', { method: 'POST', cookie: mc, body: { employeeId: fieldEmp.id } });
+    check('field profile restored to the GC record', r.status === 200 && r.data.fieldEmployee.id === fieldEmp.id);
+    // Served frontend carries the field-work UI.
+    const appJsField = await (await fetch(BASE + '/app.js')).text();
+    check('app.js: manager tab bar has Work as GC + Work as Janitor before Setup', appJsField.includes("fieldgc: 'Work as GC'") && appJsField.includes("fieldjanitor: 'Work as Janitor'") && appJsField.indexOf("'fieldgc'") < appJsField.indexOf("'setup'"));
+    check('app.js: field tabs mint sessions and render the employee UI with a mode banner + exit', appJsField.includes('/api/manager/field-session') && appJsField.includes('/api/manager/field-profile') && appJsField.includes('id="exitField"') && appJsField.includes('Field work'));
+    check('app.js: no read-only preview endpoint remains', !appJsField.includes('/api/manager/preview'));
+
     console.log('\n— Frontend serves —');
     const home = await fetch(BASE + '/');
     const html = await home.text();

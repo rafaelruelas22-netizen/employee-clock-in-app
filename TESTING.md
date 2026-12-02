@@ -9,10 +9,34 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**531 checks passed, 0 failed.**
+**575 checks passed, 0 failed.**
 
 ## What was verified
 
+- **Field work modes (Work as GC / Work as Janitor), 44 checks:** the
+  field profile starts unset (`field-session` → 400
+  `no_field_profile`); minting requires a manager login (no cookie →
+  401, an employee credential → 401); a profile can be created on the
+  spot (lands on the GC team) or picked from existing employees, and
+  persists in settings. A GC-mode field session mints a normal `emp=`
+  cookie whose payload carries `fieldMode: 'gc'` and
+  `canWorkOrders: true`; entering the mode is history-logged as
+  `field_session_started`. Its punches obey the real rules (no tag tap
+  → 403 `tag_tap_required`; no photo → 400) and are ordinary employee
+  punches (`managerEntry: false`); reports file fine; a work order
+  assigned to the profile can be job-clocked and completed end to end.
+  A janitor-mode session for the SAME record reports
+  `canWorkOrders: false`, sees an empty WO list, 404 on WO detail and
+  403 on WO actions, while punches and reports still land on the same
+  record; the earlier GC session is unaffected (mode is per-session);
+  logout kills the session. Picking a Janitorial-team record as the
+  profile mints a GC-mode session whose WO list still stays empty and
+  whose WO actions stay 403 (the team rule beats the mode — the
+  client shows the warning). Served `app.js` carries both tabs before
+  Setup, the field-session/profile calls, the mode banner with Exit
+  field work, and no `/api/manager/preview` remnant (the cancelled
+  read-only preview was never shipped; its only local trace, a payload
+  builder refactor, was kept and its two dead builders removed).
 - **Tag flow (guided quick punch), 17 checks:** string-level checks on
   the served `app.js` prove the wiring — the flow state + `armTagFlow`
   exist; a resolved `?tag=` arms the flow **once per tag per page
