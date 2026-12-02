@@ -875,28 +875,45 @@ async function handle(req, res) {
   }
 
   // ----- employee PIN login (alongside the personal-link binding) -----
-  // Public name list for the login picker: names + ids ONLY — no PINs,
-  // tokens, or any other employee record fields ever leave through here.
-  if (p === '/api/employees' && method === 'GET') {
-    return ok(res, { employees: db.employees.filter((e) => e.active).map((e) => ({ id: e.id, name: e.name })) });
-  }
+  // The employee TYPES their name + PIN — there is deliberately no
+  // public employee list anywhere (the roster is not exposed). The
+  // name is matched leniently (trim, collapse internal whitespace,
+  // case-insensitive) against active employees; among the matches, the
+  // one whose PIN verifies is the login, so two employees who share a
+  // name are disambiguated by their PINs. Every failure returns the
+  // same generic 401 — it never reveals whether the name or the PIN
+  // was wrong. (There is no GET /api/employees route.)
   if (p === '/api/employee/login' && method === 'POST') {
     const b = await readBody(req);
-    const emp = db.employees.find((e) => e.active && e.id === Number(b.employeeId));
-    if (!emp) return err(res, 401, 'Wrong name or PIN.');
-    if (!emp.pinHash) return err(res, 400, 'No PIN is set for your account yet — your manager must set a PIN first (Manager → Setup → Crew).');
-    const rec = pinLoginFails.get(emp.id) || { count: 0, lockedUntil: 0 };
-    if (rec.lockedUntil > Date.now()) return err(res, 429, 'Too many wrong PIN tries — PIN login is locked for a few minutes. Try again shortly.');
-    if (!checkSecret(b.pin, emp.pinHash)) {
+    const normName = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const wanted = normName(b.name);
+    const matches = wanted ? db.employees.filter((e) => e.active && normName(e.name) === wanted) : [];
+    if (!matches.length) return err(res, 401, 'Wrong name or PIN.');
+    const withPin = matches.filter((e) => e.pinHash);
+    if (!withPin.length) return err(res, 400, 'No PIN is set for your account yet — your manager must set a PIN first (Manager → Setup → Crew).');
+    let lockedMatch = false;
+    for (const emp of withPin) {
+      const rec = pinLoginFails.get(emp.id) || { count: 0, lockedUntil: 0 };
+      if (rec.lockedUntil > Date.now()) { if (checkSecret(b.pin, emp.pinHash)) lockedMatch = true; continue; }
+      if (checkSecret(b.pin, emp.pinHash)) {
+        pinLoginFails.delete(emp.id);
+        const tok = newToken();
+        employeeSessions.set(tok, { employeeId: emp.id, expiresAt: Date.now() + 12 * 3600000 });
+        return send(res, 200, { employee: pubEmployee(emp) }, { 'Set-Cookie': `emp=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=43200` });
+      }
+    }
+    if (lockedMatch) return err(res, 429, 'Too many wrong PIN tries — PIN login is locked for a few minutes. Try again shortly.');
+    // Wrong PIN for every match: the failure counts against each
+    // matched employee (5 consecutive failures lock that employee's
+    // PIN login for 5 minutes, as before).
+    for (const emp of withPin) {
+      const rec = pinLoginFails.get(emp.id) || { count: 0, lockedUntil: 0 };
+      if (rec.lockedUntil > Date.now()) continue;
       rec.count += 1;
       if (rec.count >= 5) { rec.lockedUntil = Date.now() + 5 * 60000; rec.count = 0; }
       pinLoginFails.set(emp.id, rec);
-      return err(res, 401, 'Wrong name or PIN.');
     }
-    pinLoginFails.delete(emp.id);
-    const tok = newToken();
-    employeeSessions.set(tok, { employeeId: emp.id, expiresAt: Date.now() + 12 * 3600000 });
-    return send(res, 200, { employee: pubEmployee(emp) }, { 'Set-Cookie': `emp=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=43200` });
+    return err(res, 401, 'Wrong name or PIN.');
   }
   if (p === '/api/employee/logout' && method === 'POST') {
     const cookie = (req.headers.cookie || '').split(';').map((s) => s.trim())
@@ -1896,6 +1913,10 @@ async function handle(req, res) {
   }
 
   // ----- static frontend -----
+  // Unmatched /api/ paths are a real 404 — the SPA fallback below is
+  // only for page URLs (it keeps ?tag= / ?me= links working). This is
+  // also what makes the removed GET /api/employees a clean 404.
+  if (p.startsWith('/api/')) return err(res, 404, 'Not found.');
   const pub = path.join(__dirname, 'public');
   let file = p === '/' ? path.join(pub, 'index.html') : path.join(pub, path.normalize(p).replace(/^\/+/, ''));
   if (!file.startsWith(pub) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {

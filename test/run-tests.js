@@ -695,12 +695,17 @@ async function main() {
 
     console.log('\n— Employee PIN login —');
     r = await req('/api/employees');
-    check('public login picker lists active employees by name only (no PINs/tokens)', r.status === 200 && r.data.employees.some((e) => e.id === pinEmp.id && e.name === 'Pin Worker') && r.data.employees.every((e) => !('pinHash' in e) && !('linkToken' in e) && !('deviceTokens' in e) && !('hasPin' in e)), JSON.stringify(r.data.employees));
-    r = await req('/api/employee/login', { method: 'POST', body: { employeeId: emp.id, pin: '1234' } });
+    check('GET /api/employees is gone — the roster is not exposed (404)', r.status === 404, 'got ' + r.status);
+    check('app.js: login form types a name (no picker, no /api/employees fetch)', appJs.includes('id="empLoginName"') && !appJs.includes('empLoginSel') && !appJs.includes("api('/api/employees')"));
+    r = await req('/api/employee/login', { method: 'POST', body: { name: 'Nobody Here', pin: '1234' } });
+    check('unknown typed name → generic 401 (never reveals which part failed)', r.status === 401 && /Wrong name or PIN/.test(r.data.error), JSON.stringify(r.data));
+    r = await req('/api/employee/login', { method: 'POST', body: { name: emp.name, pin: '1234' } });
     check('employee with NO PIN cannot PIN-login (manager must set one first)', r.status === 400 && /PIN/i.test(r.data.error), JSON.stringify(r.data));
-    r = await req('/api/employee/login', { method: 'POST', body: { employeeId: pinEmp.id, pin: '9999' } });
-    check('wrong PIN → generic 401', r.status === 401 && /Wrong name or PIN/.test(r.data.error), JSON.stringify(r.data));
-    r = await req('/api/employee/login', { method: 'POST', body: { employeeId: pinEmp.id, pin: '1234' } });
+    r = await req('/api/employee/login', { method: 'POST', body: { name: pinEmp.name, pin: '9999' } });
+    check('right name + wrong PIN → generic 401', r.status === 401 && /Wrong name or PIN/.test(r.data.error), JSON.stringify(r.data));
+    r = await req('/api/employee/login', { method: 'POST', body: { name: '  pin   WORKER ', pin: '1234' } });
+    check('typed name matches case-insensitively, whitespace trimmed/collapsed', r.status === 200 && r.data.employee.id === pinEmp.id, JSON.stringify(r.data));
+    r = await req('/api/employee/login', { method: 'POST', body: { name: pinEmp.name, pin: '1234' } });
     const empCookie = (r.headers.get('set-cookie') || '').split(';')[0];
     check('PIN login succeeds, sets an emp= cookie (not mgr=), returns no device token', r.status === 200 && empCookie.startsWith('emp=') && r.data.employee.name === 'Pin Worker' && !r.data.deviceToken, JSON.stringify(r.data) + ' cookie: ' + empCookie);
     r = await req('/api/employee/session', { cookie: empCookie });
@@ -725,8 +730,19 @@ async function main() {
     const linkEmp = r.data.employee;
     r = await req(`/api/manager/employees/${linkEmp.id}/link`, { cookie });
     const linkToken2 = new URL(r.data.link).searchParams.get('me');
-    r = await req('/api/employee/login', { method: 'POST', body: { employeeId: linkEmp.id, pin: '5555' } });
+    r = await req('/api/employee/login', { method: 'POST', body: { name: linkEmp.name, pin: '5555' } });
     check('second employee PIN login succeeds', r.status === 200);
+    // Duplicate names: the PIN disambiguates which employee logs in.
+    r = await req('/api/manager/employees', { method: 'POST', cookie, body: { name: 'Sam Duplicate', pin: '1111' } });
+    const dupA = r.data.employee;
+    r = await req('/api/manager/employees', { method: 'POST', cookie, body: { name: 'Sam Duplicate', pin: '2222' } });
+    const dupB = r.data.employee;
+    r = await req('/api/employee/login', { method: 'POST', body: { name: 'sam duplicate', pin: '2222' } });
+    check('duplicate names: PIN 2222 logs in the second Sam', r.status === 200 && r.data.employee.id === dupB.id, JSON.stringify(r.data));
+    r = await req('/api/employee/login', { method: 'POST', body: { name: 'Sam Duplicate', pin: '1111' } });
+    check('duplicate names: PIN 1111 logs in the first Sam', r.status === 200 && r.data.employee.id === dupA.id, JSON.stringify(r.data));
+    r = await req('/api/employee/login', { method: 'POST', body: { name: 'Sam Duplicate', pin: '3333' } });
+    check('duplicate names: a PIN matching neither → generic 401', r.status === 401 && /Wrong name or PIN/.test(r.data.error), JSON.stringify(r.data));
     r = await req('/api/bind', { method: 'POST', body: { token: linkToken2 } });
     check('personal link still binds AFTER a PIN login (not consumed or rotated)', r.status === 200 && !!r.data.deviceToken, JSON.stringify(r.data));
     r = await req('/api/employee/logout', { method: 'POST', cookie: empCookie });
@@ -737,11 +753,11 @@ async function main() {
     const lockEmp = r.data.employee;
     const lockStatuses = [];
     for (let i = 0; i < 5; i++) {
-      const lr = await req('/api/employee/login', { method: 'POST', body: { employeeId: lockEmp.id, pin: '0000' } });
+      const lr = await req('/api/employee/login', { method: 'POST', body: { name: lockEmp.name, pin: '0000' } });
       lockStatuses.push(lr.status);
     }
     check('5 wrong PIN tries all rejected (401)', lockStatuses.every((s) => s === 401), lockStatuses.join(','));
-    r = await req('/api/employee/login', { method: 'POST', body: { employeeId: lockEmp.id, pin: '7777' } });
+    r = await req('/api/employee/login', { method: 'POST', body: { name: lockEmp.name, pin: '7777' } });
     check('after 5 failures even the CORRECT PIN is locked out (429)', r.status === 429, 'got ' + r.status);
 
     console.log('\n— Customers: CRUD, assignment, rollups —');
@@ -1221,10 +1237,10 @@ async function main() {
     check('/api/me carries the employee team', r.data.employee.team === 'janitorial' && r.data.activeJobSession === null);
 
     // PIN sessions for both.
-    r = await req('/api/employee/login', { method: 'POST', body: { employeeId: janEmp.id, pin: '4321' } });
+    r = await req('/api/employee/login', { method: 'POST', body: { name: janEmp.name, pin: '4321' } });
     const janCookie = (r.headers.get('set-cookie') || '').split(';')[0];
     check('janitorial PIN login works and carries the team', r.status === 200 && janCookie.startsWith('emp=') && r.data.employee.team === 'janitorial');
-    r = await req('/api/employee/login', { method: 'POST', body: { employeeId: gcEmp.id, pin: '4321' } });
+    r = await req('/api/employee/login', { method: 'POST', body: { name: gcEmp.name, pin: '4321' } });
     const gcCookie = (r.headers.get('set-cookie') || '').split(';')[0];
     check('GC PIN login works', r.status === 200 && gcCookie.startsWith('emp='));
 

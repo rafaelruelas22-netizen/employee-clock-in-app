@@ -125,25 +125,22 @@ function renderUnlinked() {
       <div id="loginMgrPanel"><h3>Manager?</h3><button id="mgrBtn">Open Manager view</button></div>
       <div id="loginEmpPanel" hidden>
         <h3>Employee login</h3>
-        <label>Your name</label><select id="empLoginSel"><option value="">Loading…</option></select>
+        <label>Your name</label><input id="empLoginName" autocomplete="name">
         <label>Your PIN</label><input id="empLoginPin" inputmode="numeric" type="password" autocomplete="off">
         <button class="big" id="empLoginBtn">Log in</button>
         <p class="err" id="empLoginErr"></p>
-        <p class="muted">Your manager sets your PIN (Manager → Setup → Crew). Logging in with a PIN does not link this phone — your personal link still works as before.</p>
+        <p class="muted">Type your name the way your manager has it on file. Your manager sets your PIN (Manager → Setup → Crew). Logging in with a PIN does not link this phone — your personal link still works as before.</p>
       </div>
     </div>`;
   $('#mgrBtn').onclick = renderManagerGate;
   const tabMgr = $('#loginTabMgr'), tabEmp = $('#loginTabEmp');
   tabMgr.onclick = () => { tabMgr.classList.add('on'); tabEmp.classList.remove('on'); $('#loginMgrPanel').hidden = false; $('#loginEmpPanel').hidden = true; };
   tabEmp.onclick = () => { tabEmp.classList.add('on'); tabMgr.classList.remove('on'); $('#loginEmpPanel').hidden = false; $('#loginMgrPanel').hidden = true; };
-  api('/api/employees').then((r) => {
-    $('#empLoginSel').innerHTML = r.employees.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('') || '<option value="">No employees yet</option>';
-  }).catch(() => { $('#empLoginSel').innerHTML = '<option value="">Could not load names</option>'; });
   $('#empLoginBtn').onclick = async () => {
     const errEl = $('#empLoginErr');
     errEl.textContent = '';
     try {
-      await api('/api/employee/login', { method: 'POST', body: { employeeId: Number($('#empLoginSel').value), pin: $('#empLoginPin').value } });
+      await api('/api/employee/login', { method: 'POST', body: { name: $('#empLoginName').value, pin: $('#empLoginPin').value } });
       sessionMode = true;
       toast('Logged in ✓');
       renderEmployee();

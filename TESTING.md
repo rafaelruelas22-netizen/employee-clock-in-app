@@ -9,7 +9,7 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**460 checks passed, 0 failed.**
+**466 checks passed, 0 failed.**
 
 ## What was verified
 
@@ -214,21 +214,25 @@ server over HTTP the way phones and the manager browser would.
   "people assigned" summary), the same Assign-to editor in the WO edit
   screen, the **Employee login tab** markup, and the Setup → Crew PIN
   hint text.
-- **Employee PIN login (new):** the public picker endpoint
-  `GET /api/employees` lists active employees with **id + name only**
-  (asserted: no `pinHash`, `linkToken`, `deviceTokens`, or `hasPin` on
-  any row). An employee with **no PIN** gets a 400 saying the manager
-  must set a PIN first; a wrong PIN gets a **generic 401**; the correct
-  PIN returns 200 with an **`emp=` cookie** (not `mgr=`) and **no
-  device token**. The session passes `/api/employee/session`, reads
-  `/api/me` and My Work Orders, and gets **401 on manager endpoints**.
-  Punches under the session still enforce the rules: no photo → 400,
-  outside geofence → 403, inside with photo + PIN → 200, clock-out →
-  200. After another employee PIN-logs in, their **personal link still
-  binds** (login did not consume or rotate it). **Logout** kills the
-  session (subsequent `/api/me` → 401). **Lockout:** 5 wrong PIN tries
-  all return 401, and the 6th attempt — even with the **correct** PIN —
-  returns **429**.
+- **Employee PIN login (new):** the login takes a **typed name** +
+  PIN — `GET /api/employees` **no longer exists (404**, as do all
+  unmatched `/api/` paths; the roster is not exposed), and the served
+  `app.js` is asserted to have a name text input and no picker/fetch
+  of the old endpoint. An unknown name and a right-name/wrong-PIN both
+  get the same **generic 401**; a name typed with different case and
+  extra whitespace still matches. An employee with **no PIN** gets a
+  400 saying the manager must set a PIN first; the correct PIN returns
+  200 with an **`emp=` cookie** (not `mgr=`) and **no device token**.
+  Two employees sharing one name are **disambiguated by PIN** (each
+  PIN logs in its own Sam; a third PIN gets the generic 401). The
+  session passes `/api/employee/session`, reads `/api/me` and My Work
+  Orders, and gets **401 on manager endpoints**. Punches under the
+  session still enforce the rules: no photo → 400, outside geofence →
+  403, inside with photo + PIN → 200, clock-out → 200. After another
+  employee PIN-logs in, their **personal link still binds** (login did
+  not consume or rotate it). **Logout** kills the session (subsequent
+  `/api/me` → 401). **Lockout:** 5 wrong PIN tries all return 401, and
+  the 6th attempt — even with the **correct** PIN — returns **429**.
 - **Manager Work Orders + Reports tabs (new):** the served `app.js` is
   asserted to contain the two new top-level manager tabs (**Work
   Orders** and **Reports**, the Reports label carrying the unreviewed

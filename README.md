@@ -126,11 +126,20 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
 
 The home screen's login area has two tabs: **Manager** and **Employee**.
 The Employee tab is the fallback for a phone that isn't linked (a new
-phone, a borrowed phone): the employee picks their name and enters their
-**PIN** (`POST /api/employee/login`). The PINs are set by the manager in
-**Setup → Crew** (on Add employee, or later via Edit) — they are stored
-hashed and write-only, exactly like punch PINs (in fact it is the same
-PIN the employee already enters when punching, if one is set).
+phone, a borrowed phone): the employee **types their name** and enters
+their **PIN** (`POST /api/employee/login` with `{name, pin}`). There is
+deliberately **no name picker and no public employee list** — the old
+`GET /api/employees` roster endpoint was removed (it now returns 404,
+as do all unmatched `/api/` paths), so the crew roster is never exposed
+to an unauthenticated visitor. The typed name is matched leniently
+(trimmed, internal whitespace collapsed, case-insensitive) against
+active employees; if two employees share a name, the one whose PIN
+verifies is the one logged in. Every failure — unknown name or wrong
+PIN — returns the same generic "Wrong name or PIN." The PINs are set
+by the manager in **Setup → Crew** (on Add employee, or later via
+Edit) — they are stored hashed and write-only, exactly like punch PINs
+(in fact it is the same PIN the employee already enters when punching,
+if one is set).
 
 - A successful login sets an **employee session cookie** (`emp=`,
   separate from the manager's `mgr=` cookie, 12 h) and the employee gets
