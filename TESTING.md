@@ -9,7 +9,7 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**518 checks passed, 0 failed.**
+**531 checks passed, 0 failed.**
 
 ## What was verified
 
@@ -363,8 +363,27 @@ server over HTTP the way phones and the manager browser would.
   dropdowns (`neTeam`/`eeTeam`) and the create/edit assignee
   filtering + "(Janitorial — no access)" marker are likewise asserted
   in the served `app.js`.
+- **Entry separation — no Manager option for employees, no team
+  names for employees (new):** employee-facing payloads are asserted
+  to carry **no team name/value at all**: bind, `/api/me`, PIN login,
+  and the employee-session payload for BOTH teams contain
+  `canWorkOrders` (true for GC, false for Janitorial) and no `team`
+  key (and no "janitorial" string anywhere in the employee object),
+  while the manager payloads keep the team as before. On the served
+  `app.js`: the old login screen's Manager/Employee tabs are gone
+  (`loginTabMgr`, `loginMgrPanel`, "Open Manager view", `mgrBtn` all
+  absent); the `renderUnlinked` source contains no Manager option or
+  "Manager" text at all; the `drawEmployee` source contains no
+  Manager button/gate call and no team label or team value; the
+  employee i18n team-name strings (`gcTeam`/`janitorialTeam`) are
+  removed; the Work Orders tab keys off `canWorkOrders === false`;
+  boot routes `/manager` (`MANAGER_ENTRY`) straight to the Manager
+  gate; and the Board source carries the **Manager entrance**
+  bookmark note pointing at `/manager`.
 - **Frontend:** `GET /` and `GET /?tag=<Oakwood Tag ID>` (the tag-tap
-  URL) both return the app page (SPA fallback).
+  URL) both return the app page (SPA fallback), and **`GET /manager`,
+  `GET /manager/`, and `GET /manager?tag=…` all return the app page
+  with 200** (the manager entrance serves HTML, never the JSON 404).
 
 ## What could NOT be verified here
 

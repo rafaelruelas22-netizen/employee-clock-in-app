@@ -139,6 +139,15 @@ const TRANSITIONS = {
 const teamOf = (e) => (e && e.team === 'janitorial' ? 'janitorial' : 'gc');
 const isJanitorial = (e) => teamOf(e) === 'janitorial';
 const pubEmployee = (e) => ({ id: e.id, name: e.name, role: e.role || '', team: teamOf(e), active: e.active, hasPin: !!e.pinHash, lang: e.lang || 'en' });
+// Employee-facing view of an employee record (bind, PIN login/session,
+// /api/me). The team name/value NEVER leaves through here: employees
+// see no team names and no team options. The client only learns whether
+// work orders are available to this person (canWorkOrders) — all it
+// needs to decide whether to render the Work Orders tab. Team
+// enforcement stays server-side (isJanitorial above) regardless of
+// what any client does with the flag. Manager endpoints keep using
+// pubEmployee, which does carry the team for Setup → Crew.
+const pubEmployeeSelf = (e) => ({ id: e.id, name: e.name, role: e.role || '', active: e.active, hasPin: !!e.pinHash, lang: e.lang || 'en', canWorkOrders: !isJanitorial(e) });
 // Sites carry their customer's NAME for display (employee payloads
 // included) — never the customer's contact details, which stay
 // manager-only on the customer record itself.
@@ -881,7 +890,7 @@ async function handle(req, res) {
     const deviceToken = newToken();
     emp.deviceTokens.push({ hash: sha(deviceToken), createdAt: Date.now() });
     store.save();
-    return ok(res, { employee: { id: emp.id, name: emp.name, role: emp.role || '', team: teamOf(emp), hasPin: !!emp.pinHash, lang: emp.lang || 'en' }, deviceToken });
+    return ok(res, { employee: pubEmployeeSelf(emp), deviceToken });
   }
 
   // ----- employee PIN login (alongside the personal-link binding) -----
@@ -900,7 +909,7 @@ async function handle(req, res) {
     const matches = wanted ? db.employees.filter((e) => e.active && normName(e.name) === wanted) : [];
     if (!matches.length) return err(res, 401, 'Wrong name or PIN.');
     const withPin = matches.filter((e) => e.pinHash);
-    if (!withPin.length) return err(res, 400, 'No PIN is set for your account yet — your manager must set a PIN first (Manager → Setup → Crew).');
+    if (!withPin.length) return err(res, 400, 'No PIN is set for your account yet — your manager must set a PIN first.');
     let lockedMatch = false;
     for (const emp of withPin) {
       const rec = pinLoginFails.get(emp.id) || { count: 0, lockedUntil: 0 };
@@ -909,7 +918,7 @@ async function handle(req, res) {
         pinLoginFails.delete(emp.id);
         const tok = newToken();
         employeeSessions.set(tok, { employeeId: emp.id, expiresAt: Date.now() + 12 * 3600000 });
-        return send(res, 200, { employee: pubEmployee(emp) }, { 'Set-Cookie': `emp=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=43200` });
+        return send(res, 200, { employee: pubEmployeeSelf(emp) }, { 'Set-Cookie': `emp=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=43200` });
       }
     }
     if (lockedMatch) return err(res, 429, 'Too many wrong PIN tries — PIN login is locked for a few minutes. Try again shortly.');
@@ -933,7 +942,7 @@ async function handle(req, res) {
   }
   if (p === '/api/employee/session' && method === 'GET') {
     const emp = sessionEmployee(req);
-    return ok(res, { authed: !!emp, employee: emp ? pubEmployee(emp) : null });
+    return ok(res, { authed: !!emp, employee: emp ? pubEmployeeSelf(emp) : null });
   }
 
   // ----- employee endpoints (device token OR PIN-login session) -----
@@ -972,7 +981,7 @@ async function handle(req, res) {
       const active = activeSessionFor(emp.id);
       const activeWo = active ? db.workOrders.find((w) => w.id === active.workOrderId) : null;
       return ok(res, {
-        employee: { id: emp.id, name: emp.name, role: emp.role || '', team: teamOf(emp), hasPin: !!emp.pinHash, lang: emp.lang || 'en' },
+        employee: pubEmployeeSelf(emp),
         status: st.status, statusSince: st.since, siteId: st.siteId, todaysPunches: mine,
         // Janitorial employees have no work-order access, so a job
         // session left running from before a team switch is not
@@ -1972,7 +1981,11 @@ async function handle(req, res) {
   // also what makes the removed GET /api/employees a clean 404.
   if (p.startsWith('/api/')) return err(res, 404, 'Not found.');
   const pub = path.join(__dirname, 'public');
-  let file = p === '/' ? path.join(pub, 'index.html') : path.join(pub, path.normalize(p).replace(/^\/+/, ''));
+  // '/manager' is the manager's private entrance: it serves the same
+  // SPA, and the client boots straight into the Manager gate there.
+  // The default entry ('/', personal links, ?tag= links) is
+  // employee-only and shows no Manager option anywhere.
+  let file = (p === '/' || p === '/manager' || p === '/manager/') ? path.join(pub, 'index.html') : path.join(pub, path.normalize(p).replace(/^\/+/, ''));
   if (!file.startsWith(pub) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
     file = path.join(pub, 'index.html'); // SPA fallback (keeps ?tag= / ?me= URLs working)
   }

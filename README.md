@@ -117,7 +117,8 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   corrections, overrides) are exempt — they never pass through the
   employee punch endpoint. Taps are stored in the database
   (`tagTaps`), so they survive restarts.
-- **Manager view:** a tab bar with **On Site / Punches** (the board:
+- **Manager view** (reached only via the **`/manager`** entrance —
+  see "Entry points" below): a tab bar with **On Site / Punches** (the board:
   who's on site now, with clock-in photos; recent punches with photo
   thumbnails, tap to enlarge; outside-fence attempts; phone alerts; the
   Muse monitoring key), **Work Orders**, **Reports**, **Customers**,
@@ -182,11 +183,31 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
     immediately. Hours only — the app stores no pay rates, so no
     dollar amounts are computed.
 
+## Entry points: employee app vs. the manager entrance
+
+The app has **two separate entrances**, and they never mix:
+
+- **Employee entry — `/`** (also personal links and NFC tag links):
+  the employee experience only. An unlinked phone sees the Employee
+  login below; a linked phone opens straight into the employee home.
+  There is **no Manager tab, button, link, or text anywhere** in this
+  UI — an employee (or anyone holding an employee link) has no way to
+  even see the Manager login from here.
+- **Manager entrance — `/manager`**: a private address that serves
+  the same app but boots straight into the Manager gate (password
+  login, or first-run setup when no password exists yet). After login
+  it's the full Manager view, exactly as before; the manager session
+  cookie is unchanged. Opening plain `/` with a manager session
+  active still shows the employee UI — there is no shortcut from the
+  employee side. The Manager **Board** shows a **Manager entrance**
+  card with the bookmark address
+  (`https://employee-clock-in.onrender.com/manager`) so it isn't lost.
+
 ## Employee PIN login
 
-The home screen's login area has two tabs: **Manager** and **Employee**.
-The Employee tab is the fallback for a phone that isn't linked (a new
-phone, a borrowed phone): the employee **types their name** and enters
+The employee login on the home screen is the fallback for a phone
+that isn't linked (a new phone, a borrowed phone): the employee
+**types their name** and enters
 their **PIN** (`POST /api/employee/login` with `{name, pin}`). There is
 deliberately **no name picker and no public employee list** — the old
 `GET /api/employees` roster endpoint was removed (it now returns 404,
@@ -385,12 +406,22 @@ employee's next request; no re-login or re-linking is needed.
   their still-open assigned work orders.
 - **Migration:** databases that predate teams load with every employee
   on the GC team, so nobody silently loses access.
+- **Employees never see team names or team options.** There is no
+  team label in the employee header (name, EN | ES, Log out only) and
+  no team picker anywhere on the employee side. Employee-facing
+  payloads (bind, PIN login/session, `/api/me`) do not carry the team
+  name or value at all — they carry only **`canWorkOrders`**, a
+  boolean the client uses to decide whether to render the Work
+  Orders tab. GC staff therefore get no "janitorial" anything, and
+  janitorial staff see no team name either. The team itself stays
+  manager-side data (Setup → Crew, assignee lists) and the server-side
+  enforcement above never depends on the client.
 
 ### Employee home tabs
 
 The employee home is a tab bar (sticky under the app header), not one
-long page. A slim header above it carries the employee's name, their
-team, the EN | ES toggle, and Log out (PIN sessions). Tabs, in order:
+long page. A slim header above it carries the employee's name, the
+EN | ES toggle, and Log out (PIN sessions) — no team label. Tabs, in order:
 **Clock In** (status, site picker/NFC, punch buttons, today's punches,
 and the active job-session banner with a jump to its work order) ·
 **Work Orders** (GC team only — for Janitorial employees the tab and

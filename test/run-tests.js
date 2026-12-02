@@ -690,11 +690,12 @@ async function main() {
     check('history logs ref_photo_added with the count', r.data.history.some((h) => h.action === 'ref_photo_added' && h.changes && h.changes.count && h.changes.count.to === 2), JSON.stringify(r.data.history.map((h) => h.action)));
     check('history logs ref_photo_deleted with a snapshot', r.data.history.some((h) => h.action === 'ref_photo_deleted' && !!h.snapshot && h.snapshot.id === extraRef.id), JSON.stringify(r.data.history.map((h) => h.action)));
 
-    console.log('\n— Assign-to UI + Employee login tab (served frontend) —');
+    console.log('\n— Assign-to UI + employee-only login screen (served frontend) —');
     const appJs = await (await fetch(BASE + '/app.js')).text();
     check('app.js contains the Assign to section (create form tabs)', appJs.includes('data-wctab="assign"') && appJs.includes('woAssignSummary') && appJs.includes('people assigned'));
     check('app.js contains the Assign to editor in the WO edit screen', appJs.includes('mwAssignSummary') && appJs.includes('mwEmpChk'));
-    check('app.js contains the Employee login tab', appJs.includes('loginTabEmp') && appJs.includes('empLoginBtn') && appJs.includes('/api/employee/login'));
+    check('app.js contains the Employee login form', appJs.includes('empLoginBtn') && appJs.includes('/api/employee/login'));
+    check('app.js: NO Manager option on the employee entry (no manager tab/panel/button anywhere in the login UI)', !appJs.includes('loginTabMgr') && !appJs.includes('loginTabEmp') && !appJs.includes('loginMgrPanel') && !appJs.includes('loginEmpPanel') && !appJs.includes('Open Manager view') && !appJs.includes('id="mgrBtn"'));
     check('app.js contains the Crew PIN hint', appJs.includes('Set a PIN so the employee can also log in from any phone with the Employee tab.'));
 
     console.log('\n— Manager tabs: Work Orders + Reports have their own tabs (served frontend) —');
@@ -1246,24 +1247,31 @@ async function main() {
     r = await req(`/api/manager/employees/${r.data.employee.id}`, { method: 'PUT', cookie: mc, body: { team: 'crew' } });
     check('invalid team on edit rejected (400)', r.status === 400);
 
-    // Bind device tokens for both; team rides the employee payloads.
+    // Bind device tokens for both. Employee-facing payloads NEVER
+    // carry the team name/value — only canWorkOrders (whether work
+    // orders are available to this person).
     r = await req(`/api/manager/employees/${gcEmp.id}/link`, { cookie: mc });
     r = await req('/api/bind', { method: 'POST', body: { token: new URL(r.data.link).searchParams.get('me') } });
     const gcDevice = r.data.deviceToken;
+    check('GC bind payload: canWorkOrders true, no team value', r.data.employee.canWorkOrders === true && !('team' in r.data.employee) && !JSON.stringify(r.data.employee).includes('janitorial'), JSON.stringify(r.data.employee));
     r = await req(`/api/manager/employees/${janEmp.id}/link`, { cookie: mc });
     r = await req('/api/bind', { method: 'POST', body: { token: new URL(r.data.link).searchParams.get('me') } });
     const janDevice = r.data.deviceToken;
-    check('bind payload carries the employee team', r.data.employee.team === 'janitorial');
+    check('janitorial bind payload: canWorkOrders false, no team value', r.data.employee.canWorkOrders === false && !('team' in r.data.employee) && !JSON.stringify(r.data.employee).includes('janitorial'), JSON.stringify(r.data.employee));
     r = await req('/api/me', { device: janDevice });
-    check('/api/me carries the employee team', r.data.employee.team === 'janitorial' && r.data.activeJobSession === null);
+    check('/api/me (janitorial): canWorkOrders false, no team value, no active job session surfaced', r.data.employee.canWorkOrders === false && !('team' in r.data.employee) && !JSON.stringify(r.data.employee).includes('janitorial') && r.data.activeJobSession === null, JSON.stringify(r.data.employee));
+    r = await req('/api/me', { device: gcDevice });
+    check('/api/me (GC): canWorkOrders true, no team value', r.data.employee.canWorkOrders === true && !('team' in r.data.employee) && !JSON.stringify(r.data.employee).includes('janitorial'), JSON.stringify(r.data.employee));
 
     // PIN sessions for both.
     r = await req('/api/employee/login', { method: 'POST', body: { name: janEmp.name, pin: '4321' } });
     const janCookie = (r.headers.get('set-cookie') || '').split(';')[0];
-    check('janitorial PIN login works and carries the team', r.status === 200 && janCookie.startsWith('emp=') && r.data.employee.team === 'janitorial');
+    check('janitorial PIN login works: canWorkOrders false, no team value', r.status === 200 && janCookie.startsWith('emp=') && r.data.employee.canWorkOrders === false && !('team' in r.data.employee), JSON.stringify(r.data.employee));
+    r = await req('/api/employee/session', { cookie: janCookie });
+    check('employee session payload (janitorial): canWorkOrders false, no team value', r.status === 200 && r.data.authed === true && r.data.employee.canWorkOrders === false && !('team' in r.data.employee), JSON.stringify(r.data.employee));
     r = await req('/api/employee/login', { method: 'POST', body: { name: gcEmp.name, pin: '4321' } });
     const gcCookie = (r.headers.get('set-cookie') || '').split(';')[0];
-    check('GC PIN login works', r.status === 200 && gcCookie.startsWith('emp='));
+    check('GC PIN login works: canWorkOrders true, no team value', r.status === 200 && gcCookie.startsWith('emp=') && r.data.employee.canWorkOrders === true && !('team' in r.data.employee), JSON.stringify(r.data.employee));
 
     // One WO assigned to BOTH (assignment data may include a janitorial
     // employee; access is what the team controls).
@@ -1381,6 +1389,16 @@ async function main() {
     check('app.js: EN + ES labels for every employee tab', appJs.includes("tabClockIn: 'Clock In'") && appJs.includes("tabWorkOrders: 'Work Orders'") && appJs.includes("tabReports: 'Reports'") && appJs.includes("tabSchedule: 'Schedule'") && appJs.includes("tabHours: 'My Hours'") && appJs.includes("tabClockIn: 'Fichar'") && appJs.includes("tabWorkOrders: 'Órdenes de trabajo'") && appJs.includes("tabReports: 'Informes'") && appJs.includes("tabSchedule: 'Horario'") && appJs.includes("tabHours: 'Mis horas'"));
     const cssText = await (await fetch(BASE + '/styles.css')).text();
     check('styles.css: employee tab bar sticks under the app header', cssText.includes('#empTabs{position:sticky'));
+
+    console.log('\n— Entry separation: employee entry has no Manager option; no team names for employees —');
+    const unlinkedSrc = appJs.slice(appJs.indexOf('function renderUnlinked'), appJs.indexOf('// ---------------- employee ----------------'));
+    check('login screen source: employee login only — no Manager tab, button, gate call, or "Manager" text', unlinkedSrc.length > 0 && !unlinkedSrc.includes('mgrBtn') && !unlinkedSrc.includes('renderManagerGate') && !unlinkedSrc.includes('Manager'), unlinkedSrc.slice(0, 200));
+    const drawEmpSrc = appJs.slice(appJs.indexOf('function drawEmployee'), appJs.indexOf('async function loadMySchedule'));
+    check('employee home source: no Manager button/gate and no team label or team value', drawEmpSrc.length > 0 && !drawEmpSrc.includes('mgrBtn') && !drawEmpSrc.includes('renderManagerGate') && !drawEmpSrc.includes('team') && !drawEmpSrc.includes('Team'), drawEmpSrc.slice(0, 200));
+    check('app.js: employee i18n has no team-name strings left (gcTeam/janitorialTeam removed)', !appJs.includes('gcTeam') && !appJs.includes('janitorialTeam'));
+    check('app.js: Work Orders tab now keys off canWorkOrders, not a team value', appJs.includes('canWorkOrders === false') && !appJs.includes('me.employee.team'));
+    check('app.js: /manager is the manager entrance and boot routes it to the Manager gate', appJs.includes('MANAGER_ENTRY') && appJs.includes("=== '/manager'") && appJs.includes('if (MANAGER_ENTRY) return renderManagerGate();'));
+    check('app.js: Board carries the manager-entrance bookmark note (manager view only)', boardSrc.includes('Manager entrance') && boardSrc.includes('/manager'));
 
     console.log('\n— Tag flow: guided quick punch (served frontend + session punch contract) —');
     check('app.js: tag flow state + arm function exist', appJs.includes('let tagFlow = null') && appJs.includes('function armTagFlow'));
@@ -1535,6 +1553,13 @@ async function main() {
     check('GET / returns the app page', home.status === 200 && html.includes('Employee Clock In'));
     const tagPage = await fetch(BASE + '/?tag=' + encodeURIComponent(oakwood.tagId));
     check('GET /?tag=… returns the app page (tag-tap URL)', tagPage.status === 200);
+    const mgrPage = await fetch(BASE + '/manager');
+    const mgrHtml = await mgrPage.text();
+    check('GET /manager returns the app page (manager entrance, 200 HTML — not the JSON 404)', mgrPage.status === 200 && mgrHtml.includes('Employee Clock In'), 'got ' + mgrPage.status);
+    const mgrSlash = await fetch(BASE + '/manager/');
+    check('GET /manager/ returns the app page too', mgrSlash.status === 200);
+    const mgrTag = await fetch(BASE + '/manager?tag=' + encodeURIComponent(oakwood.tagId));
+    check('GET /manager?tag=… still serves the app page', mgrTag.status === 200);
 
     console.log(`\n==== ${passed} passed, ${failed} failed ====`);
   } finally {

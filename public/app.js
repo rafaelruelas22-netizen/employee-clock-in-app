@@ -1,8 +1,12 @@
 'use strict';
 /* Employee Clock In and Out — frontend.
    Employee side: this phone binds once via a personal link (?me=token),
-   stored in localStorage; no name typing ever after that.
-   Manager side: password login (cookie session). */
+   stored in localStorage; no name typing ever after that. The default
+   entry ('/', personal links, NFC tag links) is EMPLOYEE-ONLY: it
+   shows no Manager option anywhere.
+   Manager side: a separate private entrance at /manager — password
+   login (cookie session). The Manager UI exists in this file but is
+   only ever rendered when the app is opened at /manager. */
 const $ = (sel) => document.querySelector(sel);
 const app = $('#app');
 const qs = new URLSearchParams(location.search);
@@ -10,7 +14,14 @@ let CONFIG = { publicBaseUrl: '' };
 let me = null;            // /api/me payload
 let empTab = 'clockin';   // employee home tab: clockin | workorders | reports | schedule | hours
 let sessionMode = false;  // true when the employee is in via PIN login (emp= cookie) rather than a device binding
-const isJanitorialMe = () => !!me && me.employee.team === 'janitorial';
+// The manager's private entrance. At /manager the app boots straight
+// into the Manager gate; everywhere else it is the employee app.
+const MANAGER_ENTRY = location.pathname.replace(/\/+$/, '') === '/manager';
+// Employees never see team names or team options: the server sends
+// only canWorkOrders (whether work orders are available to this
+// person). No work orders -> no Work Orders tab. (The server enforces
+// the underlying team rule on every WO route regardless.)
+const isJanitorialMe = () => !!me && me.employee.canWorkOrders === false;
 let sites = [];
 let selSiteId = null;
 let pendingPhoto = null;  // base64 jpeg after capture+confirm
@@ -30,8 +41,8 @@ const TYPE_LABEL = { in: 'punchIn', lunch_start: 'lunchStart', lunch_end: 'lunch
 // ---------------- i18n (employee side only; Manager stays English) ----------------
 let uiLang = localStorage.getItem('uiLang') || 'en';
 const STR = {
-  en: { manager: 'Manager', jobSite: 'Job site', geofenceNote: (n, f) => `Geofence: you must be within ${f} ft of ${n} to punch — punches outside are refused.`, scanNfc: 'Scan NFC tag', photoNote: "Every punch needs a photo and your phone's location.", todaysPunches: "Today's punches", noneYet: 'None yet today.', schedWeek: 'Your schedule this week', noShifts: 'No shifts scheduled this week.', off: 'Off the clock', working: 'Working', on_lunch: 'On lunch', on_break: 'On break', since: 'since', punchIn: 'Clock In', lunchStart: 'Start Lunch', lunchEnd: 'End Lunch', breakStart: 'Start Break', breakEnd: 'End Break', punchOut: 'Clock Out', work: 'Work', myWorkOrders: 'My Work Orders', fileReport: 'File a Report', myReports: 'My Reports', reportTitle: 'Title', reportDetails: 'Details', reportPhotos: 'Photos', submitReport: 'Submit report', addPhotos: 'Add photos', photosSelected: (n) => `${n} photo(s) selected`, site: 'Site', due: 'Due', overdue: 'OVERDUE', totalTime: 'Total job time', jobIn: 'Job clock in', jobOut: 'Job clock out', start: 'Start work', view: 'Open', markCompleted: 'Mark completed', completionNote: 'Completion note (what was done)', completionPhoto: 'Completion photo (optional)', confirmCompletion: 'Confirm completion', cancel: 'Cancel', details: 'Details', time: 'Time', receipts: 'Receipts', sessions: 'Job clock sessions', noSessions: 'No job clock sessions yet.', amount: 'Amount ($)', vendor: 'Vendor', note: 'Note', addReceipt: 'Add receipt', receiptPhoto: 'Receipt photo', materialsSubtotal: 'Materials subtotal', delete: 'Delete', status: 'Status', priority: 'Priority', description: 'Description', completed: 'Completed', created: 'Created', draftSaved: 'Draft saved ✓', reportSubmitted: 'Report submitted ✓', woCompleted: 'Work order completed ✓', receiptAdded: 'Receipt added ✓', jobClockInOk: 'Job clock started ✓', jobClockOutOk: 'Job clock stopped ✓', started: 'Work started ✓', submitted: 'Submitted', reviewed: 'Reviewed', open: 'Open', inProgress: 'In progress', cancelled: 'Cancelled', onTheJob: 'On the job clock', running: 'running', back: 'Back', photoFor: 'Photo for', checkPhoto: 'check it, then confirm.', retake: 'Retake', confirm: 'Confirm', gettingLocation: 'Getting your location…', noWorkOrders: 'No work orders assigned to you.', noReports: 'No reports yet.', titleRequired: 'Give the report a title.', noteRequired: 'A completion note is required.', amountRequired: 'Enter the receipt amount.', receiptPhotoRequired: 'Take a photo of the receipt.', pickSite: 'Pick the job site first (or tap its NFC tag).', low: 'Low', normal: 'Normal', high: 'High', urgent: 'Urgent', showInEnglish: 'Show in English', showInSpanish: 'Mostrar en español', translationPending: 'translation pending — showing English', photos: 'Photos', caption: 'Caption', photoRequired: 'Add at least one photo.', crewNote: 'Completing this work order completes it for the whole crew.', autoClosed: 'auto-closed', managerClosed: 'manager-closed', hours: 'hours', refPhotos: 'Reference photos (from client)', jobPhotos: 'Job photos', logout: 'Log out', myPayPeriod: 'My pay period', regular: 'regular', overtime: 'overtime', doubleTime: 'double time', noHoursYet: 'No completed shifts yet this pay period.', tabClockIn: 'Clock In', tabWorkOrders: 'Work Orders', tabReports: 'Reports', tabSchedule: 'Schedule', tabHours: 'My Hours', gcTeam: 'GC team', janitorialTeam: 'Janitorial team', takePhoto: 'Take photo', pickAction: "Now tap what you're doing:", doneBtn: 'Done', photoFailed: "That photo couldn't be read — please retake it.", tagTapNote: "Clock in and clock out need a fresh tap of the site's NFC tag — the tap proves you're on site.", tagTapDone: 'Next clock in or out starts with a tap of the site tag.' },
-  es: { manager: 'Gerente', jobSite: 'Sitio de trabajo', geofenceNote: (n, f) => `Geocerca: debes estar a menos de ${f} pies de ${n} para fichar — los fichajes fuera de la geocerca se rechazan.`, scanNfc: 'Escanear etiqueta NFC', photoNote: 'Cada fichaje necesita una foto y la ubicación de tu teléfono.', todaysPunches: 'Fichajes de hoy', noneYet: 'Ninguno hoy todavía.', schedWeek: 'Tu horario esta semana', noShifts: 'Sin turnos programados esta semana.', off: 'Fuera de turno', working: 'Trabajando', on_lunch: 'En almuerzo', on_break: 'En descanso', since: 'desde', punchIn: 'Fichar entrada', lunchStart: 'Iniciar almuerzo', lunchEnd: 'Terminar almuerzo', breakStart: 'Iniciar descanso', breakEnd: 'Terminar descanso', punchOut: 'Fichar salida', work: 'Trabajo', myWorkOrders: 'Mis órdenes de trabajo', fileReport: 'Enviar un informe', myReports: 'Mis informes', reportTitle: 'Título', reportDetails: 'Detalles', reportPhotos: 'Fotos', submitReport: 'Enviar informe', addPhotos: 'Agregar fotos', photosSelected: (n) => `${n} foto(s) seleccionada(s)`, site: 'Sitio', due: 'Vence', overdue: 'VENCIDA', totalTime: 'Tiempo total del trabajo', jobIn: 'Iniciar tiempo del trabajo', jobOut: 'Detener tiempo del trabajo', start: 'Empezar trabajo', view: 'Abrir', markCompleted: 'Marcar completado', completionNote: 'Nota de finalización (qué se hizo)', completionPhoto: 'Foto de finalización (opcional)', confirmCompletion: 'Confirmar finalización', cancel: 'Cancelar', details: 'Detalles', time: 'Tiempo', receipts: 'Recibos', sessions: 'Sesiones de tiempo del trabajo', noSessions: 'Aún no hay sesiones de tiempo.', amount: 'Cantidad ($)', vendor: 'Tienda / proveedor', note: 'Nota', addReceipt: 'Agregar recibo', receiptPhoto: 'Foto del recibo', materialsSubtotal: 'Subtotal de materiales', delete: 'Eliminar', status: 'Estado', priority: 'Prioridad', description: 'Descripción', completed: 'Completado', created: 'Creado', draftSaved: 'Borrador guardado ✓', reportSubmitted: 'Informe enviado ✓', woCompleted: 'Orden de trabajo completada ✓', receiptAdded: 'Recibo agregado ✓', jobClockInOk: 'Tiempo del trabajo iniciado ✓', jobClockOutOk: 'Tiempo del trabajo detenido ✓', started: 'Trabajo iniciado ✓', submitted: 'Enviado', reviewed: 'Revisado', open: 'Abierta', inProgress: 'En curso', cancelled: 'Cancelada', onTheJob: 'En el tiempo del trabajo', running: 'en curso', back: 'Atrás', photoFor: 'Foto para', checkPhoto: 'revísala y luego confirma.', retake: 'Repetir', confirm: 'Confirmar', gettingLocation: 'Obteniendo tu ubicación…', noWorkOrders: 'No tienes órdenes de trabajo asignadas.', noReports: 'Aún no hay informes.', titleRequired: 'Ponle un título al informe.', noteRequired: 'Se requiere una nota de finalización.', amountRequired: 'Ingresa la cantidad del recibo.', receiptPhotoRequired: 'Toma una foto del recibo.', pickSite: 'Primero elige el sitio de trabajo (o toca su etiqueta NFC).', low: 'Baja', normal: 'Normal', high: 'Alta', urgent: 'Urgente', showInEnglish: 'Show in English', showInSpanish: 'Mostrar en español', translationPending: 'traducción pendiente — mostrando inglés', photos: 'Fotos', caption: 'Pie de foto', photoRequired: 'Agrega al menos una foto.', crewNote: 'Completar esta orden la completa para todo el equipo.', autoClosed: 'cierre automático', managerClosed: 'cerrado por el gerente', hours: 'horas', refPhotos: 'Fotos de referencia (del cliente)', jobPhotos: 'Fotos del trabajo', logout: 'Cerrar sesión', myPayPeriod: 'Mi período de pago', regular: 'regulares', overtime: 'extra (1.5×)', doubleTime: 'doble tiempo (2×)', noHoursYet: 'Aún no hay turnos completados en este período de pago.', tabClockIn: 'Fichar', tabWorkOrders: 'Órdenes de trabajo', tabReports: 'Informes', tabSchedule: 'Horario', tabHours: 'Mis horas', gcTeam: 'Equipo GC', janitorialTeam: 'Equipo de limpieza', takePhoto: 'Tomar foto', pickAction: 'Ahora toca lo que vas a hacer:', doneBtn: 'Listo', photoFailed: 'Esa foto no se pudo leer — tómala de nuevo.', tagTapNote: 'Para fichar entrada y salida necesitas tocar la etiqueta NFC del sitio — el toque prueba que estás en el sitio.', tagTapDone: 'La próxima entrada o salida empieza tocando la etiqueta del sitio.' },
+  en: { jobSite: 'Job site', geofenceNote: (n, f) => `Geofence: you must be within ${f} ft of ${n} to punch — punches outside are refused.`, scanNfc: 'Scan NFC tag', photoNote: "Every punch needs a photo and your phone's location.", todaysPunches: "Today's punches", noneYet: 'None yet today.', schedWeek: 'Your schedule this week', noShifts: 'No shifts scheduled this week.', off: 'Off the clock', working: 'Working', on_lunch: 'On lunch', on_break: 'On break', since: 'since', punchIn: 'Clock In', lunchStart: 'Start Lunch', lunchEnd: 'End Lunch', breakStart: 'Start Break', breakEnd: 'End Break', punchOut: 'Clock Out', work: 'Work', myWorkOrders: 'My Work Orders', fileReport: 'File a Report', myReports: 'My Reports', reportTitle: 'Title', reportDetails: 'Details', reportPhotos: 'Photos', submitReport: 'Submit report', addPhotos: 'Add photos', photosSelected: (n) => `${n} photo(s) selected`, site: 'Site', due: 'Due', overdue: 'OVERDUE', totalTime: 'Total job time', jobIn: 'Job clock in', jobOut: 'Job clock out', start: 'Start work', view: 'Open', markCompleted: 'Mark completed', completionNote: 'Completion note (what was done)', completionPhoto: 'Completion photo (optional)', confirmCompletion: 'Confirm completion', cancel: 'Cancel', details: 'Details', time: 'Time', receipts: 'Receipts', sessions: 'Job clock sessions', noSessions: 'No job clock sessions yet.', amount: 'Amount ($)', vendor: 'Vendor', note: 'Note', addReceipt: 'Add receipt', receiptPhoto: 'Receipt photo', materialsSubtotal: 'Materials subtotal', delete: 'Delete', status: 'Status', priority: 'Priority', description: 'Description', completed: 'Completed', created: 'Created', draftSaved: 'Draft saved ✓', reportSubmitted: 'Report submitted ✓', woCompleted: 'Work order completed ✓', receiptAdded: 'Receipt added ✓', jobClockInOk: 'Job clock started ✓', jobClockOutOk: 'Job clock stopped ✓', started: 'Work started ✓', submitted: 'Submitted', reviewed: 'Reviewed', open: 'Open', inProgress: 'In progress', cancelled: 'Cancelled', onTheJob: 'On the job clock', running: 'running', back: 'Back', photoFor: 'Photo for', checkPhoto: 'check it, then confirm.', retake: 'Retake', confirm: 'Confirm', gettingLocation: 'Getting your location…', noWorkOrders: 'No work orders assigned to you.', noReports: 'No reports yet.', titleRequired: 'Give the report a title.', noteRequired: 'A completion note is required.', amountRequired: 'Enter the receipt amount.', receiptPhotoRequired: 'Take a photo of the receipt.', pickSite: 'Pick the job site first (or tap its NFC tag).', low: 'Low', normal: 'Normal', high: 'High', urgent: 'Urgent', showInEnglish: 'Show in English', showInSpanish: 'Mostrar en español', translationPending: 'translation pending — showing English', photos: 'Photos', caption: 'Caption', photoRequired: 'Add at least one photo.', crewNote: 'Completing this work order completes it for the whole crew.', autoClosed: 'auto-closed', managerClosed: 'manager-closed', hours: 'hours', refPhotos: 'Reference photos (from client)', jobPhotos: 'Job photos', logout: 'Log out', myPayPeriod: 'My pay period', regular: 'regular', overtime: 'overtime', doubleTime: 'double time', noHoursYet: 'No completed shifts yet this pay period.', tabClockIn: 'Clock In', tabWorkOrders: 'Work Orders', tabReports: 'Reports', tabSchedule: 'Schedule', tabHours: 'My Hours', takePhoto: 'Take photo', pickAction: "Now tap what you're doing:", doneBtn: 'Done', photoFailed: "That photo couldn't be read — please retake it.", tagTapNote: "Clock in and clock out need a fresh tap of the site's NFC tag — the tap proves you're on site.", tagTapDone: 'Next clock in or out starts with a tap of the site tag.' },
+  es: { jobSite: 'Sitio de trabajo', geofenceNote: (n, f) => `Geocerca: debes estar a menos de ${f} pies de ${n} para fichar — los fichajes fuera de la geocerca se rechazan.`, scanNfc: 'Escanear etiqueta NFC', photoNote: 'Cada fichaje necesita una foto y la ubicación de tu teléfono.', todaysPunches: 'Fichajes de hoy', noneYet: 'Ninguno hoy todavía.', schedWeek: 'Tu horario esta semana', noShifts: 'Sin turnos programados esta semana.', off: 'Fuera de turno', working: 'Trabajando', on_lunch: 'En almuerzo', on_break: 'En descanso', since: 'desde', punchIn: 'Fichar entrada', lunchStart: 'Iniciar almuerzo', lunchEnd: 'Terminar almuerzo', breakStart: 'Iniciar descanso', breakEnd: 'Terminar descanso', punchOut: 'Fichar salida', work: 'Trabajo', myWorkOrders: 'Mis órdenes de trabajo', fileReport: 'Enviar un informe', myReports: 'Mis informes', reportTitle: 'Título', reportDetails: 'Detalles', reportPhotos: 'Fotos', submitReport: 'Enviar informe', addPhotos: 'Agregar fotos', photosSelected: (n) => `${n} foto(s) seleccionada(s)`, site: 'Sitio', due: 'Vence', overdue: 'VENCIDA', totalTime: 'Tiempo total del trabajo', jobIn: 'Iniciar tiempo del trabajo', jobOut: 'Detener tiempo del trabajo', start: 'Empezar trabajo', view: 'Abrir', markCompleted: 'Marcar completado', completionNote: 'Nota de finalización (qué se hizo)', completionPhoto: 'Foto de finalización (opcional)', confirmCompletion: 'Confirmar finalización', cancel: 'Cancelar', details: 'Detalles', time: 'Tiempo', receipts: 'Recibos', sessions: 'Sesiones de tiempo del trabajo', noSessions: 'Aún no hay sesiones de tiempo.', amount: 'Cantidad ($)', vendor: 'Tienda / proveedor', note: 'Nota', addReceipt: 'Agregar recibo', receiptPhoto: 'Foto del recibo', materialsSubtotal: 'Subtotal de materiales', delete: 'Eliminar', status: 'Estado', priority: 'Prioridad', description: 'Descripción', completed: 'Completado', created: 'Creado', draftSaved: 'Borrador guardado ✓', reportSubmitted: 'Informe enviado ✓', woCompleted: 'Orden de trabajo completada ✓', receiptAdded: 'Recibo agregado ✓', jobClockInOk: 'Tiempo del trabajo iniciado ✓', jobClockOutOk: 'Tiempo del trabajo detenido ✓', started: 'Trabajo iniciado ✓', submitted: 'Enviado', reviewed: 'Revisado', open: 'Abierta', inProgress: 'En curso', cancelled: 'Cancelada', onTheJob: 'En el tiempo del trabajo', running: 'en curso', back: 'Atrás', photoFor: 'Foto para', checkPhoto: 'revísala y luego confirma.', retake: 'Repetir', confirm: 'Confirmar', gettingLocation: 'Obteniendo tu ubicación…', noWorkOrders: 'No tienes órdenes de trabajo asignadas.', noReports: 'Aún no hay informes.', titleRequired: 'Ponle un título al informe.', noteRequired: 'Se requiere una nota de finalización.', amountRequired: 'Ingresa la cantidad del recibo.', receiptPhotoRequired: 'Toma una foto del recibo.', pickSite: 'Primero elige el sitio de trabajo (o toca su etiqueta NFC).', low: 'Baja', normal: 'Normal', high: 'Alta', urgent: 'Urgente', showInEnglish: 'Show in English', showInSpanish: 'Mostrar en español', translationPending: 'traducción pendiente — mostrando inglés', photos: 'Fotos', caption: 'Pie de foto', photoRequired: 'Agrega al menos una foto.', crewNote: 'Completar esta orden la completa para todo el equipo.', autoClosed: 'cierre automático', managerClosed: 'cerrado por el gerente', hours: 'horas', refPhotos: 'Fotos de referencia (del cliente)', jobPhotos: 'Fotos del trabajo', logout: 'Cerrar sesión', myPayPeriod: 'Mi período de pago', regular: 'regulares', overtime: 'extra (1.5×)', doubleTime: 'doble tiempo (2×)', noHoursYet: 'Aún no hay turnos completados en este período de pago.', tabClockIn: 'Fichar', tabWorkOrders: 'Órdenes de trabajo', tabReports: 'Informes', tabSchedule: 'Horario', tabHours: 'Mis horas', takePhoto: 'Tomar foto', pickAction: 'Ahora toca lo que vas a hacer:', doneBtn: 'Listo', photoFailed: 'Esa foto no se pudo leer — tómala de nuevo.', tagTapNote: 'Para fichar entrada y salida necesitas tocar la etiqueta NFC del sitio — el toque prueba que estás en el sitio.', tagTapDone: 'La próxima entrada o salida empieza tocando la etiqueta del sitio.' },
 };
 function t(k, ...a) {
   const v = (STR[uiLang] && STR[uiLang][k]) ?? STR.en[k] ?? k;
@@ -106,6 +117,10 @@ function mondayOf(d) { const x = new Date(d); const day = (x.getDay() + 6) % 7; 
 async function boot() {
   CONFIG = await api('/api/config').catch(() => CONFIG);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  // The manager entrance boots straight into the Manager gate. The
+  // employee flow below (personal links, tag links, PIN sessions) is
+  // never offered a Manager option.
+  if (MANAGER_ENTRY) return renderManagerGate();
   if (qs.get('me')) {
     try {
       const r = await api('/api/bind', { method: 'POST', body: { token: qs.get('me') } });
@@ -130,23 +145,15 @@ function renderUnlinked() {
     <div class="card"><h2>This phone isn't linked yet</h2>
     <p>Ask your manager for your personal clock-in link and open it on this phone, once.
     After that, this app opens as you — no name to type, ever.</p>
-    <p>Or, if your manager set a PIN for you, use the <strong>Employee</strong> tab below to log in from any phone.</p></div>
+    <p>Or, if a PIN has been set for you, log in below with your name and PIN from any phone.</p></div>
     <div class="card">
-      <div class="tabs"><button id="loginTabMgr" class="on">Manager</button><button id="loginTabEmp">Employee</button></div>
-      <div id="loginMgrPanel"><h3>Manager?</h3><button id="mgrBtn">Open Manager view</button></div>
-      <div id="loginEmpPanel" hidden>
-        <h3>Employee login</h3>
-        <label>Your name</label><input id="empLoginName" autocomplete="name">
-        <label>Your PIN</label><input id="empLoginPin" inputmode="numeric" type="password" autocomplete="off">
-        <button class="big" id="empLoginBtn">Log in</button>
-        <p class="err" id="empLoginErr"></p>
-        <p class="muted">Type your name the way your manager has it on file. Your manager sets your PIN (Manager → Setup → Crew). Logging in with a PIN does not link this phone — your personal link still works as before.</p>
-      </div>
+      <h3>Employee login</h3>
+      <label>Your name</label><input id="empLoginName" autocomplete="name">
+      <label>Your PIN</label><input id="empLoginPin" inputmode="numeric" type="password" autocomplete="off">
+      <button class="big" id="empLoginBtn">Log in</button>
+      <p class="err" id="empLoginErr"></p>
+      <p class="muted">Type your name the way it is on file for you. Your PIN is set for you by your manager. Logging in with a PIN does not link this phone — your personal link still works as before.</p>
     </div>`;
-  $('#mgrBtn').onclick = renderManagerGate;
-  const tabMgr = $('#loginTabMgr'), tabEmp = $('#loginTabEmp');
-  tabMgr.onclick = () => { tabMgr.classList.add('on'); tabEmp.classList.remove('on'); $('#loginMgrPanel').hidden = false; $('#loginEmpPanel').hidden = true; };
-  tabEmp.onclick = () => { tabEmp.classList.add('on'); tabMgr.classList.remove('on'); $('#loginEmpPanel').hidden = false; $('#loginMgrPanel').hidden = true; };
   $('#empLoginBtn').onclick = async () => {
     const errEl = $('#empLoginErr');
     errEl.textContent = '';
@@ -221,8 +228,8 @@ function drawEmployee() {
   const jan = isJanitorialMe();
   app.innerHTML = `
     <div class="card" style="padding:10px 14px;margin-bottom:8px">
-      <div class="row"><div><strong>${esc(me.employee.name)}</strong> <span class="muted">· ${t(jan ? 'janitorialTeam' : 'gcTeam')}</span></div>
-      <div class="fix"><button class="secondary small" id="mgrBtn">${t('manager')}</button>${sessionMode ? `<br><button class="secondary small" id="empLogout" style="margin-top:6px">${t('logout')}</button>` : ''}</div></div>
+      <div class="row"><div><strong>${esc(me.employee.name)}</strong></div>
+      ${sessionMode ? `<div class="fix"><button class="secondary small" id="empLogout">${t('logout')}</button></div>` : ''}</div>
       <div class="row" style="margin-top:6px"><span class="muted" style="font-size:13px">EN | ES</span>
       <button class="small ${uiLang === 'en' ? '' : 'secondary'}" id="langEn">English</button>
       <button class="small ${uiLang === 'es' ? '' : 'secondary'}" id="langEs">Español</button></div>
@@ -260,7 +267,6 @@ function drawEmployee() {
   bindTagFlow();
   const siteSelEl = $('#siteSel'); // absent while the tag flow is up
   if (siteSelEl) siteSelEl.onchange = (e) => { selSiteId = Number(e.target.value); drawEmployee(); loadMySchedule(); loadWork(); };
-  $('#mgrBtn').onclick = renderManagerGate;
   const lo = $('#empLogout');
   if (lo) lo.onclick = async () => {
     flushAllDrafts();
@@ -867,7 +873,7 @@ async function renderManagerGate() {
     <button class="big" id="mgrGo">${s.setupNeeded ? 'Set password & open' : 'Log in'}</button>
     <p class="err" id="mgrErr"></p>
     <button class="secondary" id="backBtn">Back</button></div>`;
-  $('#backBtn').onclick = () => ((localStorage.getItem('deviceToken') || sessionMode) ? renderEmployee() : renderUnlinked());
+  $('#backBtn').onclick = () => { location.href = '/'; }; // back to the employee app (the manager entrance is /manager only)
   $('#mgrGo').onclick = async () => {
     try {
       await api(s.setupNeeded ? '/api/manager/setup' : '/api/manager/login', { method: 'POST', body: { password: $('#mgrPw').value } });
@@ -968,6 +974,10 @@ async function drawBoard() {
       <p>Muse checks this app on a schedule and messages you about new reports, unfinished work orders, and unreviewed reports.</p>
       <p>Your monitor key:<br><strong>${esc(mon.monitorKey)}</strong></p>
       <p class="muted">Give this key to Muse to turn on monitoring. It only allows reading a summary (counts and lists) — it cannot change anything. Keep it private.</p>
+    </div>
+    <div class="card"><h3>Manager entrance</h3>
+      <p>Bookmark this address — it is the only way into the Manager view:<br><strong>${esc(CONFIG.publicBaseUrl || location.origin)}/manager</strong></p>
+      <p class="muted">The employee app (personal links, tag links, the home page) no longer shows a Manager option, so keep this address for yourself.</p>
     </div>
     <div class="card"><h3>Add a missed punch <span class="pill">MANAGER OVERRIDE — no photo</span></h3>
       <label>Employee</label><select id="mpEmp">${empOpts}</select>
