@@ -130,7 +130,14 @@ const TRANSITIONS = {
   on_lunch: ['lunch_end'], on_break: ['break_end'],
 };
 
-const pubEmployee = (e) => ({ id: e.id, name: e.name, role: e.role || '', active: e.active, hasPin: !!e.pinHash, lang: e.lang || 'en' });
+// Teams: 'gc' has full access including work orders; 'janitorial' has
+// NO work-order access at all (enforced server-side on every WO route,
+// for device tokens and PIN sessions alike). Anything that isn't
+// explicitly 'janitorial' is GC — the store migration guarantees the
+// field, and this default means a missing value never locks anyone out.
+const teamOf = (e) => (e && e.team === 'janitorial' ? 'janitorial' : 'gc');
+const isJanitorial = (e) => teamOf(e) === 'janitorial';
+const pubEmployee = (e) => ({ id: e.id, name: e.name, role: e.role || '', team: teamOf(e), active: e.active, hasPin: !!e.pinHash, lang: e.lang || 'en' });
 // Sites carry their customer's NAME for display (employee payloads
 // included) — never the customer's contact details, which stay
 // manager-only on the customer record itself.
@@ -407,6 +414,13 @@ function pubWorkOrder(wo, detail = false, lang = 'en') {
     translationPending: !!wo.translationPending,
     assignedEmployeeId: woAssignees(wo)[0] || null, assignedEmployeeIds: woAssignees(wo),
     assigneeName: assigneeLabel(wo), assigneeNames: assigneeNames(wo),
+    // Per-assignee team info so the manager UI can mark an assignee who
+    // was switched to the Janitorial team: the assignment stays on the
+    // record, but that employee has no access (noAccess: true).
+    assignees: woAssignees(wo).map((id) => {
+      const e = db.employees.find((x) => x.id === id);
+      return { id, name: empName(id), team: e ? teamOf(e) : 'gc', noAccess: !!e && isJanitorial(e) };
+    }),
     dueDate: wo.dueDate || null, priority: wo.priority, status: wo.status,
     createdAt: wo.createdAt, completedAt: wo.completedAt || null,
     completedBy: wo.completedBy ? empName(wo.completedBy) : null,
@@ -857,7 +871,7 @@ async function handle(req, res) {
     const deviceToken = newToken();
     emp.deviceTokens.push({ hash: sha(deviceToken), createdAt: Date.now() });
     store.save();
-    return ok(res, { employee: { id: emp.id, name: emp.name, role: emp.role || '', hasPin: !!emp.pinHash, lang: emp.lang || 'en' }, deviceToken });
+    return ok(res, { employee: { id: emp.id, name: emp.name, role: emp.role || '', team: teamOf(emp), hasPin: !!emp.pinHash, lang: emp.lang || 'en' }, deviceToken });
   }
 
   // ----- employee PIN login (alongside the personal-link binding) -----
@@ -913,9 +927,12 @@ async function handle(req, res) {
       const active = activeSessionFor(emp.id);
       const activeWo = active ? db.workOrders.find((w) => w.id === active.workOrderId) : null;
       return ok(res, {
-        employee: { id: emp.id, name: emp.name, role: emp.role || '', hasPin: !!emp.pinHash, lang: emp.lang || 'en' },
+        employee: { id: emp.id, name: emp.name, role: emp.role || '', team: teamOf(emp), hasPin: !!emp.pinHash, lang: emp.lang || 'en' },
         status: st.status, statusSince: st.since, siteId: st.siteId, todaysPunches: mine,
-        activeJobSession: active ? { id: active.id, workOrderId: active.workOrderId, workOrderTitle: activeWo ? activeWo.title : '(removed)', since: active.startAt } : null,
+        // Janitorial employees have no work-order access, so a job
+        // session left running from before a team switch is not
+        // surfaced to them (the manager closes it from the WO view).
+        activeJobSession: (!isJanitorial(emp) && active) ? { id: active.id, workOrderId: active.workOrderId, workOrderTitle: activeWo ? activeWo.title : '(removed)', since: active.startAt } : null,
       });
     }
     if (p === '/api/me/lang' && method === 'PUT') {
@@ -1019,13 +1036,18 @@ async function handle(req, res) {
     if (p === '/api/me/drafts' && method === 'GET') {
       const woId = url.searchParams.get('workOrderId');
       const kind = url.searchParams.get('kind');
+      // Janitorial: work-order drafts are work-order access — refused.
+      // Report drafts (workOrderId null) stay available to everyone.
+      if (isJanitorial(emp) && woId) return err(res, 403, 'Work orders are not available for the Janitorial team.');
       let rows = db.drafts.filter((d) => d.employeeId === emp.id);
+      if (isJanitorial(emp)) rows = rows.filter((d) => d.workOrderId == null);
       if (woId) rows = rows.filter((d) => d.workOrderId === Number(woId));
       if (kind) rows = rows.filter((d) => d.kind === kind);
       return ok(res, { drafts: rows.map(pubDraft) });
     }
     if (p === '/api/me/drafts' && method === 'PUT') {
       const b = await readBody(req);
+      if (isJanitorial(emp) && b.workOrderId) return err(res, 403, 'Work orders are not available for the Janitorial team.');
       if (!['completion', 'receipt', 'report'].includes(b.kind)) return err(res, 400, 'Bad draft kind.');
       if (!b.fields || typeof b.fields !== 'object' || Array.isArray(b.fields)) return err(res, 400, 'Draft fields must be an object.');
       if (JSON.stringify(b.fields).length > 20000) return err(res, 400, 'Draft is too large.');
@@ -1043,19 +1065,26 @@ async function handle(req, res) {
     }
     if (p === '/api/me/drafts' && method === 'DELETE') {
       const woId = url.searchParams.get('workOrderId') ? Number(url.searchParams.get('workOrderId')) : null;
+      if (isJanitorial(emp) && woId) return err(res, 403, 'Work orders are not available for the Janitorial team.');
       const kind = url.searchParams.get('kind');
       db.drafts = db.drafts.filter((d) => !(d.employeeId === emp.id && d.workOrderId === woId && d.kind === kind));
       store.save();
       return ok(res, { ok: true });
     }
     // ----- work orders (employee) -----
+    // Janitorial team: NO work-order access at all. The list is empty,
+    // the detail reads as not-found (same as an unassigned WO), and
+    // every WO action is refused 403 — for device tokens and PIN
+    // sessions alike, since both resolve through currentEmployee().
     if (p === '/api/me/work-orders' && method === 'GET') {
+      if (isJanitorial(emp)) return ok(res, { workOrders: [] });
       const mine = db.workOrders.filter((w) => isAssigned(w, emp.id))
         .sort((a, b) => b.seq - a.seq).map((w) => pubWorkOrder(w, false, emp.lang));
       return ok(res, { workOrders: mine });
     }
     const myWoRcpt = p.match(/^\/api\/me\/work-orders\/(\d+)\/receipts\/(\d+)$/);
     if (myWoRcpt && method === 'DELETE') {
+      if (isJanitorial(emp)) return err(res, 403, 'Work orders are not available for the Janitorial team.');
       const receipt = db.receipts.find((r) => r.id === Number(myWoRcpt[2]) && r.workOrderId === Number(myWoRcpt[1]));
       if (!receipt) return err(res, 404, 'No such receipt.');
       if (receipt.employeeId !== emp.id) return err(res, 403, 'You can only delete receipts you added.');
@@ -1069,6 +1098,7 @@ async function handle(req, res) {
     }
     const myWoNewRcpt = p.match(/^\/api\/me\/work-orders\/(\d+)\/receipts$/);
     if (myWoNewRcpt && method === 'POST') {
+      if (isJanitorial(emp)) return err(res, 403, 'Work orders are not available for the Janitorial team.');
       const wo = db.workOrders.find((w) => w.id === Number(myWoNewRcpt[1]));
       if (!wo || !isAssigned(wo, emp.id)) return err(res, 404, 'No such work order.');
       const b = await readBody(req);
@@ -1082,6 +1112,7 @@ async function handle(req, res) {
     }
     const myWoAction = p.match(/^\/api\/me\/work-orders\/(\d+)\/(start|complete|job-in|job-out)$/);
     if (myWoAction && method === 'POST') {
+      if (isJanitorial(emp)) return err(res, 403, 'Work orders are not available for the Janitorial team.');
       const wo = db.workOrders.find((w) => w.id === Number(myWoAction[1]));
       if (!wo || !isAssigned(wo, emp.id)) return err(res, 404, 'No such work order.');
       const action = myWoAction[2];
@@ -1175,6 +1206,7 @@ async function handle(req, res) {
     }
     const myWoPhotos = p.match(/^\/api\/me\/work-orders\/(\d+)\/photos$/);
     if (myWoPhotos && method === 'POST') {
+      if (isJanitorial(emp)) return err(res, 403, 'Work orders are not available for the Janitorial team.');
       const wo = db.workOrders.find((w) => w.id === Number(myWoPhotos[1]));
       if (!wo || !isAssigned(wo, emp.id)) return err(res, 404, 'No such work order.');
       const b = await readBody(req);
@@ -1185,6 +1217,7 @@ async function handle(req, res) {
     }
     const myWoPhotoDel = p.match(/^\/api\/me\/work-orders\/(\d+)\/photos\/(\d+)$/);
     if (myWoPhotoDel && method === 'DELETE') {
+      if (isJanitorial(emp)) return err(res, 403, 'Work orders are not available for the Janitorial team.');
       const photo = db.woPhotos.find((x) => x.id === Number(myWoPhotoDel[2]) && x.workOrderId === Number(myWoPhotoDel[1]));
       if (!photo) return err(res, 404, 'No such photo.');
       if (photo.employeeId !== emp.id) return err(res, 403, 'You can only delete photos you added.');
@@ -1195,6 +1228,7 @@ async function handle(req, res) {
     }
     const myWoDetail = p.match(/^\/api\/me\/work-orders\/(\d+)$/);
     if (myWoDetail && method === 'GET') {
+      if (isJanitorial(emp)) return err(res, 404, 'No such work order.');
       const wo = db.workOrders.find((w) => w.id === Number(myWoDetail[1]));
       if (!wo || !isAssigned(wo, emp.id)) return err(res, 404, 'No such work order.');
       return ok(res, { workOrder: pubWorkOrder(wo, true, emp.lang) });
@@ -1221,8 +1255,14 @@ async function handle(req, res) {
       : woPhoto ? woAssignees(woPhoto)[0]
       : null; // reference photo: authorized per-assignee below, no single owner
     const emp = currentEmployee(req);
-    const isOwner = !!emp && ownerId != null && emp.id === ownerId;
-    const isRefAssignee = !!emp && !!woRef && isAssigned(woRef, emp.id);
+    // Work-order photos (receipts, gallery, completion, reference) are
+    // work-order access: a Janitorial employee never reaches them, even
+    // for records they created before a team switch. Punch, attempt and
+    // field-report photos are unaffected.
+    const woRelated = !!(receipt || woGallery || woPhoto || woRef);
+    const empWoBlocked = !!emp && woRelated && isJanitorial(emp);
+    const isOwner = !!emp && !empWoBlocked && ownerId != null && emp.id === ownerId;
+    const isRefAssignee = !!emp && !empWoBlocked && !!woRef && isAssigned(woRef, emp.id);
     if (!managerAuthed(req) && !isOwner && !isRefAssignee) return err(res, 401, 'Not authorized.');
     const file = path.join(store.photosDir, name);
     if (!fs.existsSync(file)) return err(res, 404, 'Photo file missing.');
@@ -1294,7 +1334,8 @@ async function handle(req, res) {
     if (p === '/api/manager/employees' && method === 'GET') return ok(res, { employees: db.employees.map(pubEmployee) });
     if (p === '/api/manager/employees' && method === 'POST') {
       if (!b.name) return err(res, 400, 'Name is required.');
-      const e = { id: store.id(), name: String(b.name), role: String(b.role || ''), active: true, lang: 'en', pinHash: b.pin ? hashSecret(String(b.pin)) : null, linkToken: newToken(), deviceTokens: [] };
+      if (b.team !== undefined && !['gc', 'janitorial'].includes(b.team)) return err(res, 400, 'Team must be "gc" or "janitorial".');
+      const e = { id: store.id(), name: String(b.name), role: String(b.role || ''), team: b.team || 'gc', active: true, lang: 'en', pinHash: b.pin ? hashSecret(String(b.pin)) : null, linkToken: newToken(), deviceTokens: [] };
       db.employees.push(e); store.save(); return ok(res, { employee: pubEmployee(e) });
     }
     const empMatch = p.match(/^\/api\/manager\/employees\/(\d+)(\/link|\/link\/reset|\/active)?$/);
@@ -1311,6 +1352,10 @@ async function handle(req, res) {
       if (!sub && method === 'PUT') {
         if (b.name) e.name = String(b.name);
         if (b.role !== undefined) e.role = String(b.role);
+        if (b.team !== undefined) {
+          if (!['gc', 'janitorial'].includes(b.team)) return err(res, 400, 'Team must be "gc" or "janitorial".');
+          e.team = b.team; // takes effect on the employee's next request
+        }
         if (b.active !== undefined) e.active = !!b.active;
         if (b.clearPin) e.pinHash = null; else if (b.pin) e.pinHash = hashSecret(String(b.pin));
         store.save(); return ok(res, { employee: pubEmployee(e) });

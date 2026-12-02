@@ -9,7 +9,7 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**397 checks passed, 0 failed.**
+**460 checks passed, 0 failed.**
 
 ## What was verified
 
@@ -279,6 +279,35 @@ server over HTTP the way phones and the manager browser would.
   JSON asserted to contain **no password material**. The served
   `app.js` is asserted to contain the Setup password card and the
   recovery hint.
+- **Teams — GC vs Janitorial (new):** a legacy `db.json` whose
+  employees have no `team` loads everyone as **GC** (persisted). Create
+  and edit validate the team (bad value → 400); omitting it defaults
+  to GC. A work order assigned to a GC + a janitorial employee: the
+  janitorial employee's list is **empty** and the detail is **404**,
+  via **both** a device token and a PIN session; job-in, job-out,
+  start, completion, receipt create, WO photo upload, and WO draft
+  save/load/delete are all **403** on both credentials, and receipt
+  delete is 403. The same janitorial employee still **clocks in/out,
+  files a field report, saves a report draft, and loads schedule +
+  pay period**. The GC assignee's flow (job-in → job-out → receipt)
+  is untouched, and the manager payload marks the janitorial assignee
+  `noAccess: true`. Switching the GC employee to Janitorial mid-flight
+  cuts access immediately (list empty, detail 404, job-in 403, own
+  receipt photo → 401) while the manager still sees their **past
+  session + receipt** on the work order, the **Excel export** still
+  contains their time, and **history** keeps their entries; switching
+  back to GC restores the still-open work order and completion works.
+- **Employee home tabs (new):** the served `app.js` is asserted to
+  contain the sticky `#empTabs` bar (with a matching `#empTabs`
+  sticky rule in `styles.css`) with the five tabs in order — Clock
+  In, Work Orders, Reports, Schedule, My Hours — as separate
+  show/hide sections defaulting to Clock In; the Work Orders tab
+  button and section are behind the janitorial conditional (not
+  rendered for that team), opening a work order sets the Work Orders
+  tab, and EN + ES labels exist for every tab. The Setup Crew team
+  dropdowns (`neTeam`/`eeTeam`) and the create/edit assignee
+  filtering + "(Janitorial — no access)" marker are likewise asserted
+  in the served `app.js`.
 - **Frontend:** `GET /` and `GET /?tag=<Oakwood Tag ID>` (the tag-tap
   URL) both return the app page (SPA fallback).
 

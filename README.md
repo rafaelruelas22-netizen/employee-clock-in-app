@@ -286,6 +286,53 @@ done for one client rolls up in one place:
   the history log (site changes record the from → to customer names),
   and the monitor summary carries `customerName` alongside `siteName`.
 
+## Teams: GC vs Janitorial
+
+Every employee belongs to a **team** (`team: "gc" | "janitorial"` on the
+employee record), set by the manager in **Setup → Crew** — a Team
+dropdown on the Add-employee form and on each employee's Edit form, and
+a team badge on every crew row. Switching a team takes effect on the
+employee's next request; no re-login or re-linking is needed.
+
+- **GC team** — full access, including work orders.
+- **Janitorial team** — **no work orders at all.** This is enforced on
+  the server, not just hidden in the UI, for both credentials (device
+  token and PIN session): the work-order list returns empty, a direct
+  work-order detail request reads as not-found (404), and job-clock
+  start/stop, work-order start, completion, receipt create/delete,
+  work-order photo upload/delete, and work-order draft save/load/delete
+  are all refused **403**. Work-order photos (receipts, gallery,
+  completion, reference) are also not served to them. Punches, the
+  schedule, the pay-period view (with the Reg/OT/DT split), and
+  **field reports** (including report drafts) work exactly as before —
+  reports are not work orders.
+- The manager's **Assign to** lists (create + edit) show GC employees
+  only. If an employee who is assigned to open work orders is switched
+  to Janitorial, the assignment stays on the record — the manager sees
+  their name marked **(Janitorial — no access)** — but the employee
+  loses all access; their past job-clock sessions, receipts, and
+  completions remain on the work order, in its history, and in the
+  PDF/Excel exports. Switching them back to GC restores access to
+  their still-open assigned work orders.
+- **Migration:** databases that predate teams load with every employee
+  on the GC team, so nobody silently loses access.
+
+### Employee home tabs
+
+The employee home is a tab bar (sticky under the app header), not one
+long page. A slim header above it carries the employee's name, their
+team, the EN | ES toggle, and Log out (PIN sessions). Tabs, in order:
+**Clock In** (status, site picker/NFC, punch buttons, today's punches,
+and the active job-session banner with a jump to its work order) ·
+**Work Orders** (GC team only — for Janitorial employees the tab and
+its section are not rendered at all) · **Reports** (file a report + my
+reports) · **Schedule** (this week's shifts) · **My Hours** (the
+pay-period view with the Reg/OT/DT split). Tab switches only
+show/hide sections, so in-progress forms are never destroyed; report
+and work-order drafts keep autosaving server-side as before. Opening
+a work order lands on the Work Orders tab, and Back returns there.
+All tab names have EN + ES labels.
+
 ## Manager password
 
 - **Change it in the app:** Setup → **Manager password** — enter the

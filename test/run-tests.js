@@ -1180,6 +1180,169 @@ async function main() {
     check('app.js has the Setup workweek-start control', appJs.includes('Workweek starts on') && appJs.includes('/api/manager/settings'));
     check('app.js loads the employee pay-period split', appJs.includes('/api/me/payperiod') && appJs.includes('loadMyPayPeriod'));
 
+    console.log('\n— Teams (GC vs Janitorial) + employee tabs —');
+    // Migration: a legacy db.json whose employees have no team field
+    // loads everyone as GC (nobody silently loses work-order access),
+    // and the normalization is persisted.
+    const { Store: TeamMigStore } = require(path.join(__dirname, '..', 'lib', 'store'));
+    const teamMigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clockin-mig-'));
+    fs.writeFileSync(path.join(teamMigDir, 'db.json'), JSON.stringify({
+      nextId: 5, seq: 0, managerPasswordHash: null,
+      employees: [{ id: 2, name: 'Legacy Worker', role: '', active: true, pinHash: null, linkToken: 'tok', deviceTokens: [] }],
+      sites: [], punches: [], shifts: [],
+    }));
+    const teamTeamMigStore = new TeamMigStore(teamMigDir);
+    check('migration: employee without a team loads as GC', teamTeamMigStore.db.employees[0].team === 'gc');
+    check('migration: normalized team persisted to disk', JSON.parse(fs.readFileSync(path.join(teamMigDir, 'db.json'), 'utf8')).employees[0].team === 'gc');
+
+    // Create + validation.
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'GC Gina', pin: '4321', team: 'gc' } });
+    const gcEmp = r.data.employee;
+    check('employee created on the GC team', r.status === 200 && gcEmp.team === 'gc');
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Janitor Joe', pin: '4321', team: 'janitorial' } });
+    const janEmp = r.data.employee;
+    check('employee created on the Janitorial team', r.status === 200 && janEmp.team === 'janitorial');
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Bad Team', team: 'crew' } });
+    check('invalid team on create rejected (400)', r.status === 400);
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Default Dana' } });
+    check('employee created without a team defaults to GC', r.status === 200 && r.data.employee.team === 'gc');
+    r = await req(`/api/manager/employees/${r.data.employee.id}`, { method: 'PUT', cookie: mc, body: { team: 'crew' } });
+    check('invalid team on edit rejected (400)', r.status === 400);
+
+    // Bind device tokens for both; team rides the employee payloads.
+    r = await req(`/api/manager/employees/${gcEmp.id}/link`, { cookie: mc });
+    r = await req('/api/bind', { method: 'POST', body: { token: new URL(r.data.link).searchParams.get('me') } });
+    const gcDevice = r.data.deviceToken;
+    r = await req(`/api/manager/employees/${janEmp.id}/link`, { cookie: mc });
+    r = await req('/api/bind', { method: 'POST', body: { token: new URL(r.data.link).searchParams.get('me') } });
+    const janDevice = r.data.deviceToken;
+    check('bind payload carries the employee team', r.data.employee.team === 'janitorial');
+    r = await req('/api/me', { device: janDevice });
+    check('/api/me carries the employee team', r.data.employee.team === 'janitorial' && r.data.activeJobSession === null);
+
+    // PIN sessions for both.
+    r = await req('/api/employee/login', { method: 'POST', body: { employeeId: janEmp.id, pin: '4321' } });
+    const janCookie = (r.headers.get('set-cookie') || '').split(';')[0];
+    check('janitorial PIN login works and carries the team', r.status === 200 && janCookie.startsWith('emp=') && r.data.employee.team === 'janitorial');
+    r = await req('/api/employee/login', { method: 'POST', body: { employeeId: gcEmp.id, pin: '4321' } });
+    const gcCookie = (r.headers.get('set-cookie') || '').split(';')[0];
+    check('GC PIN login works', r.status === 200 && gcCookie.startsWith('emp='));
+
+    // One WO assigned to BOTH (assignment data may include a janitorial
+    // employee; access is what the team controls).
+    r = await req('/api/manager/work-orders', { method: 'POST', cookie: mc, body: { siteId: oakwood.id, title: 'Team test job', assignedEmployeeIds: [gcEmp.id, janEmp.id] } });
+    const teamWo = r.data.workOrder;
+    check('manager WO created with GC + janitorial assignees', r.status === 200 && teamWo.id > 0);
+    check('manager WO payload marks the janitorial assignee no-access', teamWo.assignees.some((a) => a.id === janEmp.id && a.noAccess === true && a.team === 'janitorial') && teamWo.assignees.some((a) => a.id === gcEmp.id && a.noAccess === false), JSON.stringify(teamWo.assignees));
+
+    // Janitorial denials — device token.
+    r = await req('/api/me/work-orders', { device: janDevice });
+    check('janitorial (device): WO list empty despite assignment', r.status === 200 && r.data.workOrders.length === 0);
+    r = await req(`/api/me/work-orders/${teamWo.id}`, { device: janDevice });
+    check('janitorial (device): WO detail 404', r.status === 404);
+    r = await req(`/api/me/work-orders/${teamWo.id}/job-in`, { method: 'POST', device: janDevice, body: {} });
+    check('janitorial (device): job-in refused 403', r.status === 403);
+    r = await req(`/api/me/work-orders/${teamWo.id}/job-out`, { method: 'POST', device: janDevice, body: {} });
+    check('janitorial (device): job-out refused 403', r.status === 403);
+    r = await req(`/api/me/work-orders/${teamWo.id}/start`, { method: 'POST', device: janDevice, body: {} });
+    check('janitorial (device): start refused 403', r.status === 403);
+    r = await req(`/api/me/work-orders/${teamWo.id}/complete`, { method: 'POST', device: janDevice, body: { note: 'done' } });
+    check('janitorial (device): completion refused 403', r.status === 403);
+    r = await req(`/api/me/work-orders/${teamWo.id}/receipts`, { method: 'POST', device: janDevice, body: { amount: 5, photo: JPEG } });
+    check('janitorial (device): receipt create refused 403', r.status === 403);
+    r = await req(`/api/me/work-orders/${teamWo.id}/photos`, { method: 'POST', device: janDevice, body: { photos: [JPEG] } });
+    check('janitorial (device): WO photo upload refused 403', r.status === 403);
+    r = await req('/api/me/drafts', { method: 'PUT', device: janDevice, body: { workOrderId: teamWo.id, kind: 'completion', fields: { note: 'x' } } });
+    check('janitorial (device): WO draft save refused 403', r.status === 403);
+    r = await req(`/api/me/drafts?workOrderId=${teamWo.id}&kind=completion`, { device: janDevice });
+    check('janitorial (device): WO draft load refused 403', r.status === 403);
+    r = await req(`/api/me/drafts?workOrderId=${teamWo.id}&kind=completion`, { method: 'DELETE', device: janDevice });
+    check('janitorial (device): WO draft delete refused 403', r.status === 403);
+
+    // Janitorial denials — PIN session (same gate, other credential).
+    r = await req('/api/me/work-orders', { cookie: janCookie });
+    check('janitorial (PIN session): WO list empty', r.status === 200 && r.data.workOrders.length === 0);
+    r = await req(`/api/me/work-orders/${teamWo.id}`, { cookie: janCookie });
+    check('janitorial (PIN session): WO detail 404', r.status === 404);
+    r = await req(`/api/me/work-orders/${teamWo.id}/job-in`, { method: 'POST', cookie: janCookie, body: {} });
+    check('janitorial (PIN session): job-in refused 403', r.status === 403);
+    r = await req(`/api/me/work-orders/${teamWo.id}/complete`, { method: 'POST', cookie: janCookie, body: { note: 'done' } });
+    check('janitorial (PIN session): completion refused 403', r.status === 403);
+    r = await req(`/api/me/work-orders/${teamWo.id}/receipts`, { method: 'POST', cookie: janCookie, body: { amount: 5, photo: JPEG } });
+    check('janitorial (PIN session): receipt create refused 403', r.status === 403);
+    r = await req(`/api/me/work-orders/${teamWo.id}/photos`, { method: 'POST', cookie: janCookie, body: { photos: [JPEG] } });
+    check('janitorial (PIN session): WO photo upload refused 403', r.status === 403);
+    r = await req('/api/me/drafts', { method: 'PUT', cookie: janCookie, body: { workOrderId: teamWo.id, kind: 'receipt', fields: { amount: '5' } } });
+    check('janitorial (PIN session): WO draft save refused 403', r.status === 403);
+
+    // Janitorial keeps everything that is NOT a work order.
+    r = await req('/api/punch', { method: 'POST', device: janDevice, body: { type: 'in', siteId: oakwood.id, ...INSIDE, photo: JPEG, pin: '4321' } });
+    check('janitorial can still clock in', r.status === 200, JSON.stringify(r.data));
+    r = await req('/api/punch', { method: 'POST', device: janDevice, body: { type: 'out', siteId: oakwood.id, ...INSIDE, photo: JPEG, pin: '4321' } });
+    check('janitorial can still clock out', r.status === 200);
+    r = await req('/api/reports', { method: 'POST', device: janDevice, body: { siteId: oakwood.id, title: 'Lobby trash full', body: 'Needs pickup.' } });
+    check('janitorial can still file a field report', r.status === 200 && r.data.report.id > 0, JSON.stringify(r.data));
+    r = await req('/api/me/drafts', { method: 'PUT', device: janDevice, body: { workOrderId: null, kind: 'report', fields: { title: 'draft title' } } });
+    check('janitorial report drafts still save', r.status === 200);
+    r = await req('/api/me/payperiod', { device: janDevice });
+    check('janitorial pay period (Reg/OT/DT) still loads', r.status === 200);
+    r = await req('/api/me/schedule?from=2026-01-01&to=2027-12-31', { device: janDevice });
+    check('janitorial schedule still loads', r.status === 200);
+
+    // GC flow untouched: assignment -> session -> receipt.
+    r = await req('/api/me/work-orders', { device: gcDevice });
+    check('GC employee sees the assigned work order', r.status === 200 && r.data.workOrders.some((w) => w.id === teamWo.id));
+    r = await req(`/api/me/work-orders/${teamWo.id}/job-in`, { method: 'POST', device: gcDevice, body: {} });
+    check('GC job-in works', r.status === 200, JSON.stringify(r.data));
+    const gcSessId = r.data.session.id;
+    r = await req(`/api/me/work-orders/${teamWo.id}/job-out`, { method: 'POST', device: gcDevice, body: {} });
+    check('GC job-out works', r.status === 200);
+    r = await req(`/api/me/work-orders/${teamWo.id}/receipts`, { method: 'POST', device: gcDevice, body: { amount: 12.34, vendor: 'Depot', photo: JPEG } });
+    check('GC receipt works', r.status === 200, JSON.stringify(r.data));
+    const gcRcpt = r.data.receipt;
+    r = await req(`/api/me/work-orders/${teamWo.id}/receipts/${gcRcpt.id}`, { method: 'DELETE', device: janDevice });
+    check('janitorial: receipt delete refused 403', r.status === 403);
+    const ownPhoto = await fetch(BASE + gcRcpt.photoUrl, { headers: { Authorization: 'Device ' + gcDevice } });
+    check('GC owner can view own receipt photo', ownPhoto.status === 200);
+
+    // Switch GC -> Janitorial with an open assignment + past work.
+    r = await req(`/api/manager/employees/${gcEmp.id}`, { method: 'PUT', cookie: mc, body: { team: 'janitorial' } });
+    check('manager switches GC -> Janitorial', r.status === 200 && r.data.employee.team === 'janitorial');
+    r = await req('/api/me/work-orders', { device: gcDevice });
+    check('after switch: WO list empty immediately', r.status === 200 && r.data.workOrders.length === 0);
+    r = await req(`/api/me/work-orders/${teamWo.id}`, { device: gcDevice });
+    check('after switch: WO detail 404', r.status === 404);
+    r = await req(`/api/me/work-orders/${teamWo.id}/job-in`, { method: 'POST', device: gcDevice, body: {} });
+    check('after switch: job-in refused 403', r.status === 403);
+    const ownPhotoJan = await fetch(BASE + gcRcpt.photoUrl, { headers: { Authorization: 'Device ' + gcDevice } });
+    check('after switch: own WO receipt photo no longer served (401)', ownPhotoJan.status === 401);
+    r = await req(`/api/manager/work-orders/${teamWo.id}`, { cookie: mc });
+    check('manager still sees the past session + receipt after the switch', r.status === 200 && r.data.workOrder.sessions.some((s) => s.id === gcSessId) && r.data.workOrder.receipts.some((x) => x.id === gcRcpt.id) && r.data.workOrder.materialsSubtotal === 12.34);
+    check('manager WO payload marks both assignees no-access now', r.data.workOrder.assignees.every((a) => a.noAccess === true), JSON.stringify(r.data.workOrder.assignees));
+    const xRes2 = await fetch(BASE + `/api/manager/work-orders/${teamWo.id}/report.xlsx`, { headers: { Cookie: mc } });
+    check('Excel export keeps the switched employee\'s past time', Object.values(unzip(Buffer.from(await xRes2.arrayBuffer()))).join(' ').includes('GC Gina'));
+    r = await req(`/api/manager/history?workOrderId=${teamWo.id}`, { cookie: mc });
+    check('history keeps the switched employee\'s past session entries', r.data.history.some((h) => h.entityType === 'job_session' && h.actorName === 'GC Gina'));
+
+    // Switch back restores access to the still-open WO.
+    r = await req(`/api/manager/employees/${gcEmp.id}`, { method: 'PUT', cookie: mc, body: { team: 'gc' } });
+    check('manager switches back to GC', r.status === 200 && r.data.employee.team === 'gc');
+    r = await req('/api/me/work-orders', { device: gcDevice });
+    check('switch back restores the still-open WO', r.status === 200 && r.data.workOrders.some((w) => w.id === teamWo.id));
+    r = await req(`/api/me/work-orders/${teamWo.id}/complete`, { method: 'POST', device: gcDevice, body: { note: 'All done.' } });
+    check('GC completion flow works after switch-back', r.status === 200 && r.data.workOrder.status === 'completed');
+
+    // Frontend wiring: teams controls + employee tabs.
+    check('app.js: Setup Crew has team dropdowns (add + edit) and team labels', appJs.includes('id="neTeam"') && appJs.includes('id="eeTeam"') && appJs.includes('Janitorial team') && appJs.includes('GC team'));
+    check('app.js: WO create assignee list excludes the Janitorial team', appJs.includes("e.active && e.team !== 'janitorial'") && appJs.includes('woEmpChk'));
+    check('app.js: WO edit assignee list marks (Janitorial — no access)', appJs.includes('(Janitorial — no access)') && appJs.includes('mwEmpChk'));
+    check('app.js: employee tab bar has all five tabs in order', appJs.includes('id="empTabs"') && appJs.includes('data-etab="clockin"') && appJs.includes('data-etab="workorders"') && appJs.includes('data-etab="reports"') && appJs.includes('data-etab="schedule"') && appJs.includes('data-etab="hours"'));
+    check('app.js: employee tabs are separate show/hide pages, default Clock In', appJs.includes('id="etab-clockin"') && appJs.includes('id="etab-reports"') && appJs.includes('id="etab-schedule"') && appJs.includes('id="etab-hours"') && appJs.includes('function showEmpTab') && appJs.includes("let empTab = 'clockin'"));
+    check('app.js: Work Orders tab + section are not rendered for janitorial', appJs.includes('data-etab="workorders"') && appJs.includes('isJanitorialMe') && appJs.includes("jan ? '' : '<div id=\"etab-workorders\"") && appJs.includes("empTab = 'workorders'"));
+    check('app.js: EN + ES labels for every employee tab', appJs.includes("tabClockIn: 'Clock In'") && appJs.includes("tabWorkOrders: 'Work Orders'") && appJs.includes("tabReports: 'Reports'") && appJs.includes("tabSchedule: 'Schedule'") && appJs.includes("tabHours: 'My Hours'") && appJs.includes("tabClockIn: 'Fichar'") && appJs.includes("tabWorkOrders: 'Órdenes de trabajo'") && appJs.includes("tabReports: 'Informes'") && appJs.includes("tabSchedule: 'Horario'") && appJs.includes("tabHours: 'Mis horas'"));
+    const cssText = await (await fetch(BASE + '/styles.css')).text();
+    check('styles.css: employee tab bar sticks under the app header', cssText.includes('#empTabs{position:sticky'));
+
     console.log('\n— Frontend serves —');
     const home = await fetch(BASE + '/');
     const html = await home.text();

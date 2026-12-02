@@ -23,6 +23,7 @@ a button{width:100%}a{text-decoration:none}
 table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:7px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
 .thumb{width:44px;height:44px;object-fit:cover;border-radius:8px;cursor:pointer}
 .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}.tabs button{background:#e8edf1;color:var(--ink);padding:9px 12px;font-size:14px}.tabs button.on{background:var(--brand);color:#fff}
+#empTabs{position:sticky;top:46px;z-index:4;background:var(--bg);padding:8px 0 6px;margin-bottom:8px}
 #toast{position:fixed;left:50%;transform:translateX(-50%);bottom:22px;background:#17222e;color:#fff;padding:12px 18px;border-radius:10px;max-width:92vw;z-index:50;font-size:15px}
 #lightbox{position:fixed;inset:0;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;z-index:60}
 #lightbox img{max-width:94vw;max-height:90vh;border-radius:10px}
