@@ -1007,6 +1007,7 @@ async function main() {
     check('manager dispatch routes the Team tab to drawTeam', appJs.includes('team: drawTeam'));
     const teamSrc = appJs.slice(appJs.indexOf('async function drawTeam()'), appJs.indexOf('async function drawSetup()'));
     check('Team tab contains the whole Crew section (list, add form, edit, Show PIN, personal links, Active toggle)', teamSrc.length > 0 && teamSrc.includes('<h3>Crew</h3>') && teamSrc.includes('id="neName"') && teamSrc.includes('id="neAdd"') && teamSrc.includes('id="neTeam"') && teamSrc.includes('data-showpin') && teamSrc.includes('data-editemp') && teamSrc.includes('data-link=') && teamSrc.includes('id="eeActive"') && teamSrc.includes('id="eeTeam"'));
+    check('Team tab carries the Show all PINs reveal-all control + bulk endpoint wiring', teamSrc.includes('id="showAllPins"') && teamSrc.includes('Show all PINs') && teamSrc.includes('Hide all PINs') && teamSrc.includes('/api/manager/employees/pins'));
     const setupSrc = appJs.slice(appJs.indexOf('async function drawSetup()'));
     check('Setup tab no longer contains ANY crew controls', setupSrc.length > 0 && !setupSrc.includes('<h3>Crew</h3>') && !setupSrc.includes('id="neName"') && !setupSrc.includes('id="neAdd"') && !setupSrc.includes('data-showpin') && !setupSrc.includes('data-editemp') && !setupSrc.includes('id="eeActive"') && !setupSrc.includes('Add employee'));
     check('Setup tab keeps its other cards (field profile, password, workweek)', setupSrc.includes('Field work profile') && setupSrc.includes('Manager password') && setupSrc.includes('Payroll — workweek'));
@@ -2281,15 +2282,43 @@ async function main() {
         check('legacy employee: hasPin true, pinViewable false', !!lp && lp.hasPin === true && lp.pinViewable === false, JSON.stringify(lp));
         sr = await sreq('/api/manager/employees/9/pin', { cookie: sCookie });
         check('legacy reveal → not viewable (hash only, unrecoverable)', sr.status === 200 && sr.data.hasPin === true && sr.data.viewable === false && sr.data.legacy === true && sr.data.pin === null, JSON.stringify(sr.data));
+        sr = await sreq('/api/manager/employees/pins', { cookie: sCookie });
+        check('bulk reveal OMITS the legacy PIN (absent from the pairs, not null)', sr.status === 200 && Array.isArray(sr.data.pins) && !sr.data.pins.some((x) => x.id === 9), JSON.stringify(sr.data));
         sr = await sreq('/api/employee/login', { method: 'POST', body: { name: 'Legacy Pin', pin: '9999' } });
         check('legacy PIN still logs in via the hash', sr.status === 200, JSON.stringify(sr.data));
         sr = await sreq('/api/manager/employees/9', { method: 'PUT', cookie: sCookie, body: { pin: '5555' } });
         check('setting a fresh PIN on the legacy employee succeeds', sr.status === 200 && sr.data.employee.pinViewable === true);
         sr = await sreq('/api/manager/employees/9/pin', { cookie: sCookie });
         check('…and now the reveal returns the new PIN', sr.status === 200 && sr.data.viewable === true && sr.data.pin === '5555', JSON.stringify(sr.data));
+        sr = await sreq('/api/manager/employees/pins', { cookie: sCookie });
+        check('bulk reveal now INCLUDES the freshly set PIN', sr.status === 200 && sr.data.pins.some((x) => x.id === 9 && x.pin === '5555'), JSON.stringify(sr.data));
       } finally { childS.kill(); }
     }
     check('app.js: Crew rows carry the Show PIN reveal wiring + legacy note', appJsField.includes('data-showpin') && appJsField.includes("/pin')") && appJsField.includes('PIN not viewable (set before this update)'));
+
+    // Bulk reveal (Show all PINs): every viewable PIN in ONE call;
+    // employees with no PIN — or a cleared one — are simply absent.
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Bulk Bea', pin: '1122', team: 'gc' } });
+    const bulkBea = r.data.employee;
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Bulk Ben', pin: '3344', team: 'janitorial' } });
+    const bulkBen = r.data.employee;
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Bulk Nopin', team: 'gc' } });
+    const bulkNopin = r.data.employee;
+    r = await req('/api/manager/employees/pins', { cookie: mc });
+    check('bulk reveal returns every viewable PIN at once', r.status === 200 && Array.isArray(r.data.pins)
+      && r.data.pins.some((x) => x.id === bulkBea.id && x.pin === '1122')
+      && r.data.pins.some((x) => x.id === bulkBen.id && x.pin === '3344'), JSON.stringify(r.data).slice(0, 200));
+    check('bulk reveal omits no-PIN and cleared-PIN employees', !r.data.pins.some((x) => x.id === bulkNopin.id) && !r.data.pins.some((x) => x.id === pinPaula.id), JSON.stringify(r.data).slice(0, 200));
+    check('bulk reveal entries carry ONLY id + pin', r.data.pins.length > 0 && r.data.pins.every((x) => Object.keys(x).sort().join(',') === 'id,pin'), JSON.stringify(r.data).slice(0, 200));
+    r = await req('/api/manager/employees/pins', { cookie: empCookie });
+    check('bulk reveal with an EMPLOYEE session → 401', r.status === 401);
+    r = await req('/api/manager/employees/pins', { device: gcDevice });
+    check('bulk reveal with a device token → 401', r.status === 401);
+    r = await req('/api/manager/employees/pins');
+    check('bulk reveal with no credential → 401', r.status === 401);
+    r = await req(`/api/manager/employees/${bulkBea.id}/pin`, { cookie: mc });
+    check('per-person reveal still works alongside the bulk endpoint', r.status === 200 && r.data.viewable === true && r.data.pin === '1122', JSON.stringify(r.data));
+    check('app.js: Show all PINs button + reveal-all / hide-all wiring in the Team tab', appJsField.includes('id="showAllPins"') && appJsField.includes('Show all PINs') && appJsField.includes('Hide all PINs') && appJsField.includes('/api/manager/employees/pins'));
 
     console.log('\n— Single-site customers ADOPT an existing same-name site —');
     // (a) Create-with-single: an unassigned site with the same name is

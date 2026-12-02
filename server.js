@@ -430,7 +430,8 @@ monitorKey(); // generate + persist on first start
 // key generated once and persisted in settings (same pattern as the
 // monitor key). The plaintext PIN never lands in db.json (only
 // ciphertext), logs, history entries, exports, or any payload except
-// the one manager reveal endpoint. PINs set before pinEnc existed
+// the two manager reveal endpoints (per-employee and bulk). PINs set
+// before pinEnc existed
 // have none and are unrecoverable — the row says so, and setting a
 // fresh PIN makes it viewable.
 function pinKey() {
@@ -1826,13 +1827,31 @@ async function handle(req, res) {
       const e = { id: store.id(), name: String(b.name), role: String(b.role || ''), team: b.team || 'gc', active: true, lang: 'en', pinHash: b.pin ? hashSecret(String(b.pin)) : null, pinEnc: b.pin ? encryptPin(String(b.pin)) : null, linkToken: newToken(), deviceTokens: [] };
       db.employees.push(e); store.save(); return ok(res, { employee: pubEmployee(e) });
     }
+    // Bulk PIN reveal ("Show all PINs" in the Team tab) — manager-only
+    // like everything in this section. Returns {id, pin} pairs ONLY
+    // for employees whose PIN is viewable (pinEnc present and
+    // decryptable); employees with no PIN or a legacy hash-only PIN
+    // are simply absent, so their rows keep showing the no-PIN /
+    // not-viewable states. Together with the per-employee reveal
+    // below, these are the only two places a plaintext PIN ever
+    // leaves the server — PINs never appear in any list payload.
+    if (p === '/api/manager/employees/pins' && method === 'GET') {
+      const pins = [];
+      for (const e of db.employees) {
+        if (!e.pinEnc) continue;
+        const pin = decryptPin(e.pinEnc);
+        if (pin !== null) pins.push({ id: e.id, pin });
+      }
+      return ok(res, { pins });
+    }
     const empMatch = p.match(/^\/api\/manager\/employees\/(\d+)(\/link|\/link\/reset|\/active|\/pin)?$/);
     if (empMatch) {
       const e = db.employees.find((x) => x.id === Number(empMatch[1]));
       if (!e) return err(res, 404, 'No such employee.');
       const sub = empMatch[2];
-      // PIN reveal — the ONLY place a plaintext PIN ever leaves the
-      // server, and this whole section is behind the manager session.
+      // PIN reveal — one of only two places a plaintext PIN ever
+      // leaves the server (the other is the bulk reveal above), and
+      // this whole section is behind the manager session.
       // Legacy PINs (hash only, set before pinEnc) are unrecoverable.
       if (sub === '/pin' && method === 'GET') {
         if (!e.pinHash) return ok(res, { hasPin: false, pin: null, viewable: false });

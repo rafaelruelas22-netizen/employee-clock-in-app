@@ -9,7 +9,7 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**869 checks passed, 0 failed.**
+**880 checks passed, 0 failed.**
 
 - **Individual hours reports + GC/Janitor Hours tabs (2026-12-02):**
   the single Pay Period tab split into **GC Hours** and **Janitor
@@ -247,6 +247,16 @@ server over HTTP the way phones and the manager browser would.
   fresh PIN makes it viewable. Served `app.js` carries the **Show
   PIN** wiring and the "PIN not viewable (set before this update)"
   note.
+- **Show all PINs (bulk reveal, 2026-12-02):** the Team tab carries
+  a **Show all PINs** / **Hide all PINs** button wired to the new
+  manager-only `GET /api/manager/employees/pins`. The bulk endpoint
+  returns every viewable PIN at once as `{id, pin}` pairs (entries
+  carry only those two keys) spanning both teams; employees with no
+  PIN or a cleared PIN are absent, and on the seeded legacy server
+  the hash-only employee is omitted until a fresh PIN is set, after
+  which the bulk response includes it. Employee session, device
+  token, or no credential → 401. The per-person reveal keeps working
+  alongside it.
 - **Manager report corrections:** a report filed by an employee (with
   a photo on disk) cannot be edited or deleted with an employee
   session or device token (401 — employees cannot correct their own

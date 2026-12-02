@@ -2074,14 +2074,16 @@ async function drawSchedule(team) {
 // ---------------- manager: team (crew) ----------------
 // All crew management lives in this tab (moved out of Setup): the
 // employee list, Add employee, Edit (name, PIN set/clear, GC /
-// Janitorial team), activate/deactivate, the Show PIN reveal, and
-// the personal-link actions. Same endpoints and behavior as ever —
+// Janitorial team), activate/deactivate, the Show PIN reveal (per
+// person, plus the one-tap Show all PINs reveal), and the
+// personal-link actions. Same endpoints and behavior as ever —
 // this is a UI relocation only.
 async function drawTeam() {
   const body = $('#mgrBody');
   const emps = await api('/api/manager/employees');
   body.innerHTML = `
     <div class="card"><h3>Crew</h3>
+      <p><button class="small secondary" id="showAllPins">Show all PINs</button> <span class="muted">See everyone's PIN at once — for when they forget and call you.</span></p>
       ${emps.employees.map((e) => `<div class="row"><div><strong>${esc(e.name)}</strong> ${e.role ? '· ' + esc(e.role) : ''} <span class="pill">${e.team === 'janitorial' ? 'Janitorial team' : 'GC team'}</span> ${e.hasPin ? '· PIN set' : ''} ${e.active ? '' : '· <span class="err">inactive</span>'}<br>
       <span class="muted" id="link-${e.id}"></span><span class="muted" id="pin-${e.id}"></span>${e.hasPin && !e.pinViewable ? '<br><span class="muted">PIN not viewable (set before this update) — set a new PIN to make it viewable.</span>' : ''}</div>
       <div class="fix"><button class="small secondary" data-link="${e.id}">Show personal link</button>${e.hasPin && e.pinViewable ? ` <button class="small secondary" data-showpin="${e.id}">Show PIN</button>` : ''} <button class="small secondary" data-editemp="${e.id}">Edit</button></div></div>
@@ -2112,6 +2114,31 @@ async function drawTeam() {
       else el.innerHTML = '<br>PIN not viewable (set before this update) — set a new PIN to make it viewable.';
     } catch (e) { toast(e.message, 6000); }
   }; });
+  // Show all PINs: one tap reveals the PIN on every row that has a
+  // viewable one (same spot as the per-person reveal); rows without
+  // a viewable PIN are untouched. Tapping again hides them all, and
+  // leaving the tab hides them too (the tab redraws from scratch).
+  // Per-person Show/Hide PIN keeps working independently either way.
+  const showAllBtn = $('#showAllPins');
+  if (showAllBtn) showAllBtn.onclick = async () => {
+    if (showAllBtn.dataset.shown) {
+      emps.employees.forEach((e) => { const el = $('#pin-' + e.id); if (el) { el.textContent = ''; delete el.dataset.shown; } });
+      body.querySelectorAll('[data-showpin]').forEach((b) => { b.textContent = 'Show PIN'; });
+      delete showAllBtn.dataset.shown; showAllBtn.textContent = 'Show all PINs';
+      return;
+    }
+    try {
+      const r = await api('/api/manager/employees/pins');
+      r.pins.forEach(({ id, pin }) => {
+        const el = $('#pin-' + id);
+        if (!el) return;
+        el.innerHTML = `<br>PIN: <strong>${esc(pin)}</strong>`; el.dataset.shown = '1';
+        const b = body.querySelector(`[data-showpin="${id}"]`);
+        if (b) b.textContent = 'Hide PIN';
+      });
+      showAllBtn.dataset.shown = '1'; showAllBtn.textContent = 'Hide all PINs';
+    } catch (e) { toast(e.message, 6000); }
+  };
   body.querySelectorAll('[data-editemp]').forEach((b) => { b.onclick = () => {
     const e = emps.employees.find((x) => x.id === Number(b.dataset.editemp));
     const box = $('#empedit-' + e.id);

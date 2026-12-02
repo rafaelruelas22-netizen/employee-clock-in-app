@@ -318,7 +318,12 @@ it is **also stored encrypted** (`pinEnc`, AES-256-GCM with a key
 generated once into `settings.pinKey`) so the manager can read it
 back to an employee who forgot it: **Team tab → Show PIN** on the
 employee's row (`GET /api/manager/employees/:id/pin`, manager session
-only — the one place a plaintext PIN ever leaves the server; it is
+only), or every viewable PIN at once with the **Show all PINs**
+button at the top of the Team tab (`GET /api/manager/employees/pins`,
+also manager session only, returning `{id, pin}` pairs only for
+employees whose PIN is viewable — everyone else is simply absent).
+Those two reveal endpoints are the only places a plaintext PIN ever
+leaves the server; it is
 never in lists, payloads, logs, history, or exports, and never in
 plaintext in `db.json`). PINs set before this existed are hash-only
 and unrecoverable — the row says "PIN not viewable (set before this
