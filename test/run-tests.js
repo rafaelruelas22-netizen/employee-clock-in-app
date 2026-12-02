@@ -553,6 +553,70 @@ async function main() {
     r = await req(`/api/manager/work-orders/${woDel.id}`, { method: 'DELETE', cookie });
     check('deleting the same work order twice → 404', r.status === 404);
 
+    console.log('\n— Manager closes a work order —');
+    // Close from open, with a note.
+    r = await req('/api/manager/work-orders', { method: 'POST', cookie, body: { siteId: oakwood.id, title: 'Close me from open', assignedEmployeeId: tech.id } });
+    const woClose1 = r.data.workOrder;
+    r = await req(`/api/manager/work-orders/${woClose1.id}/close`, { method: 'POST', device: techDevice, body: {} });
+    check('employee cannot close a work order (401)', r.status === 401);
+    r = await req(`/api/manager/work-orders/${woClose1.id}/close`, { method: 'POST', body: {} });
+    check('work order close requires manager login (401)', r.status === 401);
+    r = await req('/api/manager/work-orders/999999/close', { method: 'POST', cookie, body: {} });
+    check('closing an unknown work order → 404', r.status === 404);
+    r = await req(`/api/manager/work-orders/${woClose1.id}/close`, { method: 'POST', cookie, body: { note: 'Wrapped up by the office' } });
+    check('manager closes an open work order', r.status === 200 && r.data.workOrder.status === 'completed', JSON.stringify(r.data));
+    check('close stamps closedByManager, completedBy null, note + completedAt set',
+      r.data.workOrder.closedByManager === true && r.data.workOrder.completedBy === null
+      && r.data.workOrder.completionNote === 'Wrapped up by the office' && !!r.data.workOrder.completedAt, JSON.stringify(r.data.workOrder));
+    const monClose = await (await fetch(BASE + '/api/monitor/summary', { headers: { 'X-Monitor-Key': mkey } })).json();
+    check('monitor summary counts the manager-closed order as a completion', monClose.workOrders.completedLast24h.some((x) => x.id === woClose1.id));
+    r = await req(`/api/manager/work-orders/${woClose1.id}/close`, { method: 'POST', cookie, body: {} });
+    check('closing an already-completed work order → 400', r.status === 400);
+    r = await req(`/api/manager/history?workOrderId=${woClose1.id}`, { cookie });
+    const closeHist = r.data.history.filter((h) => h.action === 'work_order_closed');
+    check('history has the work_order_closed entry (status open → completed)',
+      closeHist.length === 1 && closeHist[0].entityType === 'work_order' && closeHist[0].changes.status.from === 'open' && closeHist[0].changes.status.to === 'completed', JSON.stringify(r.data.history.map((h) => h.action)));
+    // Exports for a manager-closed order: completer reads "Closed by manager", never an employee name.
+    const closePdf = await fetch(BASE + `/api/manager/work-orders/${woClose1.id}/report.pdf`, { headers: { Cookie: cookie } });
+    const closePdfText = Buffer.from(await closePdf.arrayBuffer()).toString('latin1');
+    check('PDF export of a manager-closed order says "by Closed by manager"', closePdf.status === 200 && closePdfText.includes('by Closed by manager'), closePdfText.slice(0, 200));
+    const closeX = await fetch(BASE + `/api/manager/work-orders/${woClose1.id}/report.xlsx`, { headers: { Cookie: cookie } });
+    const closeEntries = unzip(Buffer.from(await closeX.arrayBuffer()));
+    check('Excel export of a manager-closed order lists Completed By = Closed by manager',
+      closeX.status === 200 && !!closeEntries['xl/worksheets/sheet1.xml'] && closeEntries['xl/worksheets/sheet1.xml'].includes('Closed by manager'), closeEntries['xl/worksheets/sheet1.xml'] || '');
+    // Close from in_progress with a session RUNNING, blank note.
+    r = await req('/api/manager/work-orders', { method: 'POST', cookie, body: { siteId: oakwood.id, title: 'Close me mid-job', assignedEmployeeId: tech.id } });
+    const woClose2 = r.data.workOrder;
+    r = await req(`/api/me/work-orders/${woClose2.id}/job-in`, { method: 'POST', device: techDevice, body: {} });
+    const closeSess = r.data.session;
+    check('job session RUNNING on the order to close mid-job', r.status === 200 && !!closeSess && closeSess.endAt === null, JSON.stringify(r.data));
+    r = await req(`/api/manager/work-orders/${woClose2.id}/close`, { method: 'POST', cookie, body: {} });
+    check('manager closes an in-progress work order', r.status === 200 && r.data.workOrder.status === 'completed' && r.data.workOrder.closedByManager === true, JSON.stringify(r.data));
+    check('blank close note defaults to "Closed by manager"', r.data.workOrder.completionNote === 'Closed by manager', JSON.stringify(r.data.workOrder.completionNote));
+    const closedSess = (r.data.workOrder.sessions || []).find((s) => s.id === closeSess.id);
+    check('running session ended at close time, marked managerClosed, record kept',
+      !!closedSess && !!closedSess.endAt && closedSess.managerClosed === true, JSON.stringify(closedSess));
+    r = await req('/api/me', { device: techDevice });
+    check("employee's active job session is cleared after the close", r.data.activeJobSession === null, JSON.stringify(r.data.activeJobSession));
+    r = await req('/api/me/work-orders', { device: techDevice });
+    const empSeesClosed = r.data.workOrders.find((w) => w.id === woClose2.id);
+    check('employee list shows the manager-closed order as completed', !!empSeesClosed && empSeesClosed.status === 'completed' && empSeesClosed.closedByManager === true, JSON.stringify(empSeesClosed));
+    // Reopen clears the manager-close stamp, like any completed order.
+    r = await req(`/api/manager/work-orders/${woClose2.id}`, { method: 'PUT', cookie, body: { status: 'open' } });
+    check('reopening a manager-closed order clears closedByManager + completion stamp',
+      r.status === 200 && r.data.workOrder.status === 'open' && r.data.workOrder.closedByManager === false && r.data.workOrder.completedAt === null, JSON.stringify(r.data.workOrder));
+    // Cancelled orders cannot be closed.
+    r = await req(`/api/manager/work-orders/${woClose2.id}`, { method: 'PUT', cookie, body: { status: 'cancelled' } });
+    check('order cancelled for the close-guard check', r.status === 200 && r.data.workOrder.status === 'cancelled');
+    r = await req(`/api/manager/work-orders/${woClose2.id}/close`, { method: 'POST', cookie, body: {} });
+    check('closing a cancelled work order → 400', r.status === 400);
+    // Manager edit STILL cannot set completed directly — Close is the only manager path.
+    r = await req(`/api/manager/work-orders/${woClose2.id}`, { method: 'PUT', cookie, body: { status: 'completed' } });
+    check('manager edit still cannot set status completed (Close is the only manager path)', r.status === 400);
+    const appJsClose = await (await fetch(BASE + '/app.js')).text();
+    check('app.js contains the Close work order UI (button, note field, closed-by-manager labels)',
+      appJsClose.includes('id="mwClose"') && appJsClose.includes('mwCloseNote') && appJsClose.includes('Closed by manager') && appJsClose.includes('/close'), '');
+
     console.log('\n— Explicit completion ONLY via Mark completed —');
     r = await req('/api/manager/work-orders', { method: 'POST', cookie, body: { siteId: oakwood.id, title: 'Pump repair', assignedEmployeeId: tech.id } });
     const wo3 = r.data.workOrder;

@@ -559,6 +559,7 @@ function pubWorkOrder(wo, detail = false, lang = 'en') {
     dueDate: wo.dueDate || null, priority: wo.priority, status: wo.status,
     createdAt: wo.createdAt, completedAt: wo.completedAt || null,
     completedBy: wo.completedBy ? empName(wo.completedBy) : null,
+    closedByManager: !!wo.closedByManager,
     completionNote: wo.completionNote || '',
     completionNoteEn: wo.completionNoteEn || null,
     completionPhotoUrl: photoUrl(wo.completionPhotoFile),
@@ -832,7 +833,7 @@ function buildWorkOrderPdf(wo) {
   add(`Assigned to: ${assigneeLabel(wo)}`);
   add(`Created: ${fmtDateTime(wo.createdAt)}`);
   add(`Due: ${wo.dueDate || '(none)'}`);
-  if (wo.completedAt) add(`Completed: ${fmtDateTime(wo.completedAt)} by ${wo.completedBy ? empName(wo.completedBy) : ''}`);
+  if (wo.completedAt) add(`Completed: ${fmtDateTime(wo.completedAt)} by ${wo.closedByManager ? 'Closed by manager' : (wo.completedBy ? empName(wo.completedBy) : '')}`);
   add('');
   add('DESCRIPTION', 'F1', 12);
   for (const line of wrapText(wo.description || '(none)', 88)) add(line);
@@ -906,7 +907,7 @@ function buildWorkOrderXlsx(wo) {
     ['Created', fmtDateTime(wo.createdAt)],
     ['Due Date', wo.dueDate || ''],
     ['Completed', wo.completedAt ? fmtDateTime(wo.completedAt) : ''],
-    ['Completed By', wo.completedBy ? empName(wo.completedBy) : ''],
+    ['Completed By', wo.closedByManager ? 'Closed by manager' : (wo.completedBy ? empName(wo.completedBy) : '')],
     ['Description', wo.description || ''],
     ['Completion Note', wo.completionNoteEn || wo.completionNote || ''],
     ['Total Job Hours', totals.totalHours],
@@ -1380,6 +1381,7 @@ async function handle(req, res) {
         wo.status = 'completed';
         wo.completedAt = Date.now();
         wo.completedBy = emp.id;
+        wo.closedByManager = false;
         wo.completionNote = String(b.note).trim();
         wo.completionPhotoFile = photoFile;
         wo.completionNoteEn = null;
@@ -1886,6 +1888,7 @@ async function handle(req, res) {
         priority: ['low', 'normal', 'high', 'urgent'].includes(b.priority) ? b.priority : 'normal',
         status: 'open', createdAt: Date.now(),
         completedAt: null, completedBy: null, completionNote: '', completionPhotoFile: null,
+        closedByManager: false,
       };
       wo.refPhotos = [];
       db.workOrders.push(wo);
@@ -2006,6 +2009,37 @@ async function handle(req, res) {
       const wo = db.workOrders.find((w) => w.id === Number(woSessDel[1]));
       return ok(res, { ok: true, workOrder: wo ? pubWorkOrder(wo, true) : null });
     }
+    const woMgrClose = p.match(/^\/api\/manager\/work-orders\/(\d+)\/close$/);
+    if (woMgrClose && method === 'POST') {
+      const wo = db.workOrders.find((w) => w.id === Number(woMgrClose[1]));
+      if (!wo) return err(res, 404, 'No such work order.');
+      // Close is the manager's own way to finish a job ("wrap it up"):
+      // distinct from employee Mark completed and from Cancel ("the
+      // job won't happen"). Only open / in_progress orders can close.
+      if (wo.status !== 'open' && wo.status !== 'in_progress') return err(res, 400, `That work order is already ${wo.status}.`);
+      const fromStatus = wo.status;
+      const closedAt = Date.now();
+      const note = b.note && String(b.note).trim() ? String(b.note).trim() : 'Closed by manager';
+      // A job session still running on this order is ended at the
+      // close moment, marked manager-closed. Unlike delete, the
+      // session record STAYS — ended normally, its time still counts.
+      for (const s of db.jobSessions) {
+        if (s.workOrderId === wo.id && !s.endAt) {
+          s.endAt = closedAt; s.managerClosed = true;
+          logHistory({ ...mgrActor, entityType: 'job_session', entityId: s.id, workOrderId: wo.id, entityTitle: wo.title, action: 'session_ended', changes: { endAt: { from: null, to: closedAt }, managerClosed: { from: false, to: true } } });
+        }
+      }
+      wo.status = 'completed';
+      wo.completedAt = closedAt;
+      wo.completedBy = null;
+      wo.closedByManager = true;
+      wo.completionNote = note;
+      wo.completionNoteEn = null;
+      wo.completionNotePending = false;
+      logHistory({ ...mgrActor, entityType: 'work_order', entityId: wo.id, workOrderId: wo.id, entityTitle: wo.title, action: 'work_order_closed', changes: { status: { from: fromStatus, to: 'completed' }, closedByManager: { from: false, to: true }, completionNote: { from: null, to: note } } });
+      store.save();
+      return ok(res, { workOrder: pubWorkOrder(wo, true) });
+    }
     const woMgr = p.match(/^\/api\/manager\/work-orders\/(\d+)$/);
     if (woMgr && method === 'GET') {
       const wo = db.workOrders.find((w) => w.id === Number(woMgr[1]));
@@ -2017,10 +2051,10 @@ async function handle(req, res) {
     if (woMgr && method === 'PUT') {
       const wo = db.workOrders.find((w) => w.id === Number(woMgr[1]));
       if (!wo) return err(res, 404, 'No such work order.');
-      // Completion is explicit and employee-only: the ONLY way a work
-      // order reaches 'completed' is the assigned employee's Mark
-      // completed action. The manager edit path refuses it outright.
-      if (b.status === 'completed') return err(res, 400, 'Only the assigned employee can complete a work order, using the Mark completed button on it.');
+      // A work order reaches 'completed' only two ways: the assigned
+      // employee's Mark completed action, or the manager's Close work
+      // order action (POST .../close). The edit path refuses it outright.
+      if (b.status === 'completed') return err(res, 400, 'A work order cannot be completed here — the assigned employee completes it with Mark completed, or close it with the Close work order button.');
       if (b.status !== undefined && !['open', 'in_progress', 'cancelled'].includes(b.status)) return err(res, 400, 'Bad status.');
       wo.assignedEmployeeIds = woAssignees(wo); // normalize legacy single-assignee records
       delete wo.assignedEmployeeId;
@@ -2047,7 +2081,7 @@ async function handle(req, res) {
       if (b.priority !== undefined && ['low', 'normal', 'high', 'urgent'].includes(b.priority)) wo.priority = b.priority;
       if (b.status !== undefined) {
         wo.status = b.status;
-        if (b.status === 'open') { wo.completedAt = null; wo.completedBy = null; } // reopen clears completion stamp
+        if (b.status === 'open') { wo.completedAt = null; wo.completedBy = null; wo.closedByManager = false; } // reopen clears completion stamp
         if (b.status === 'cancelled') {
           for (const s of db.jobSessions) {
             if (s.workOrderId === wo.id && !s.endAt) {

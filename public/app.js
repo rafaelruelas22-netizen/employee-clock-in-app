@@ -1153,7 +1153,7 @@ async function drawWorkOrders() {
   body.innerHTML = `
     <div class="card"><h3>Work Orders</h3>
       ${wos.workOrders.length ? wos.workOrders.map((w) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
-        <div><strong>${esc(w.title)}</strong> <span class="pill ${w.status}">${w.status.replace('_', ' ')}</span><br>
+        <div><strong>${esc(w.title)}</strong> <span class="pill ${w.status}">${w.status.replace('_', ' ')}</span>${w.status === 'completed' && w.closedByManager ? ' <span class="pill">Closed by manager</span>' : ''}<br>
         <span class="muted">${custPrefix(w.customerName)}${esc(w.siteName)} · ${esc(w.assigneeName)}${w.dueDate ? ` · due ${w.dueDate}` : ''}${w.overdue ? ` · <span class="overdue">OVERDUE</span>` : ''} · ${w.totalHours} h · $${w.materialsSubtotal.toFixed(2)} materials</span></div>
         <div class="fix"><button class="small" data-openmwo="${w.id}">Open</button></div></div>`).join('') : '<p class="muted">No work orders yet.</p>'}
       <h4>New work order</h4>
@@ -1337,7 +1337,7 @@ async function drawCustomerDetail(id) {
       <p><strong>${d.totals.totalHours} job hours</strong> · <strong>$${d.totals.materialsSubtotal.toFixed(2)} materials</strong> · ${d.totals.workOrderCount} work orders · ${d.totals.reportCount} reports</p>
       <h4>Work orders</h4>
       ${d.workOrders.length ? d.workOrders.map((w) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
-        <div><strong>${esc(w.title)}</strong> <span class="pill ${w.status}">${w.status.replace('_', ' ')}</span><br>
+        <div><strong>${esc(w.title)}</strong> <span class="pill ${w.status}">${w.status.replace('_', ' ')}</span>${w.status === 'completed' && w.closedByManager ? ' <span class="pill">Closed by manager</span>' : ''}<br>
         <span class="muted">${esc(w.siteName)} · ${esc(w.assigneeName)}${w.dueDate ? ` · due ${w.dueDate}` : ''}${w.overdue ? ' · <span class="overdue">OVERDUE</span>' : ''} · ${w.totalHours} h</span></div>
         <div class="fix"><button class="small" data-openmwo="${w.id}">Open</button></div></div>`).join('') : '<p class="muted">No work orders for this customer yet.</p>'}
       <h4>Field reports</h4>
@@ -1427,7 +1427,7 @@ async function drawCustSite(siteId) {
       <p><strong>${Math.round(totalHours * 100) / 100} job hours</strong> · <strong>$${totalMat.toFixed(2)} materials</strong></p>
       <h4>Work orders</h4>
       ${siteWos.length ? siteWos.map((w) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
-        <div><strong>${esc(w.title)}</strong> <span class="pill ${w.status}">${w.status.replace('_', ' ')}</span><br>
+        <div><strong>${esc(w.title)}</strong> <span class="pill ${w.status}">${w.status.replace('_', ' ')}</span>${w.status === 'completed' && w.closedByManager ? ' <span class="pill">Closed by manager</span>' : ''}<br>
         <span class="muted">${esc(w.assigneeName)}${w.dueDate ? ` · due ${w.dueDate}` : ''} · ${w.totalHours} h · $${w.materialsSubtotal.toFixed(2)}</span></div>
         <div class="fix"><button class="small" data-openmwo="${w.id}">Open</button></div></div>`).join('') : '<p class="muted">No work orders at this site yet.</p>'}
       <h4>Field reports</h4>
@@ -1459,12 +1459,12 @@ async function renderMgrWo(id, tab) {
   let html = '';
   if (mgrWo.tab === 'details') {
     html = `
-      <p><span class="muted">Status:</span> <span class="pill ${wo.status}">${wo.status.replace('_', ' ')}</span>
+      <p><span class="muted">Status:</span> <span class="pill ${wo.status}">${wo.status.replace('_', ' ')}</span>${wo.status === 'completed' && wo.closedByManager ? ' <span class="pill">Closed by manager</span>' : ''}
       <span class="muted"> · Priority:</span> ${wo.priority}
       ${wo.dueDate ? `<br><span class="muted">Due:</span> ${wo.dueDate}${wo.overdue ? ' · <span class="overdue">OVERDUE</span>' : ''}` : ''}
       <br><span class="muted">Created:</span> ${fmtDT(wo.createdAt)} · <span class="muted">Job time:</span> <strong>${wo.totalHours} h</strong> · <span class="muted">Materials:</span> <strong>$${wo.materialsSubtotal.toFixed(2)}</strong></p>
       ${wo.description ? `<label>Description</label><p>${esc(wo.description)}</p>` : ''}
-      ${wo.status === 'completed' ? `<label>Completion note${wo.completedBy ? ` — ${esc(wo.completedBy)}, ${fmtDT(wo.completedAt)}` : ''}</label><p>${esc(wo.completionNoteEn || wo.completionNote || '')}</p>
+      ${wo.status === 'completed' ? `<label>Completion note${wo.closedByManager ? ` — Closed by manager, ${fmtDT(wo.completedAt)}` : wo.completedBy ? ` — ${esc(wo.completedBy)}, ${fmtDT(wo.completedAt)}` : ''}</label><p>${esc(wo.completionNoteEn || wo.completionNote || '')}</p>
         ${wo.completionPhotoUrl ? `<img class="thumb" src="${wo.completionPhotoUrl}" onclick="enlarge('${wo.completionPhotoUrl}')">` : ''}` : ''}
       <div class="row"><a href="/api/manager/work-orders/${wo.id}/report.pdf"><button>Export PDF</button></a>
       <a href="/api/manager/work-orders/${wo.id}/report.xlsx"><button>Export Excel</button></a></div>
@@ -1480,8 +1480,12 @@ async function renderMgrWo(id, tab) {
       <div class="row"><div><label>Due date</label><input id="mwDue" type="date" value="${wo.dueDate || ''}"></div>
       <div><label>Priority</label><select id="mwPrio">${['low', 'normal', 'high', 'urgent'].map((pr) => `<option ${pr === wo.priority ? 'selected' : ''}>${pr}</option>`).join('')}</select></div></div>
       <label>Status</label><select id="mwStatus">${['open', 'in_progress', 'cancelled'].map((s2) => `<option value="${s2}" ${s2 === wo.status ? 'selected' : ''}>${s2.replace('_', ' ')}</option>`).join('')}${wo.status === 'completed' ? '<option value="completed" selected>completed</option>' : ''}</select>
-      <p class="muted">A work order can only be completed by the assigned employee, with the <strong>Mark completed</strong> button on their phone — it cannot be completed here.</p>
+      <p class="muted">Completion normally happens when the assigned employee taps <strong>Mark completed</strong> on their phone. To finish the job yourself, use <strong>Close work order</strong> below — that's different from Cancel, which means the job won't happen.</p>
       <button id="mwSave">Save changes</button> <span class="err" id="mwErr"></span>
+      ${wo.status === 'open' || wo.status === 'in_progress' ? `<h4>Close this work order</h4>
+      <p class="muted">Mark the job finished and completed, closed by you. It counts as a completed job everywhere (lists, exports, customer totals).</p>
+      <label>Closing note (optional)</label><input id="mwCloseNote" placeholder="Closed by manager">
+      <button id="mwClose">Close work order</button> <span class="err" id="mwCloseErr"></span>` : ''}
       <h4>Delete this work order</h4>
       <p class="muted">Deleting removes the order with all its time sessions, receipts, and photos. A copy stays in History.</p>
       <button class="danger" id="mwDelete">Delete work order</button>`;
@@ -1561,6 +1565,17 @@ async function renderMgrWo(id, tab) {
       await api('/api/manager/work-orders/' + wo.id, { method: 'PUT', body: { title: $('#mwTitle').value, description: $('#mwDesc').value, siteId: Number($('#mwSite').value), assignedEmployeeIds: empIds, dueDate: $('#mwDue').value || null, priority: $('#mwPrio').value, status: $('#mwStatus').value } });
       toast('Work order updated ✓'); renderMgrWo(wo.id, 'details');
     } catch (e) { $('#mwErr').textContent = e.message; }
+  };
+  const closeWo = $('#mwClose');
+  if (closeWo) closeWo.onclick = async () => {
+    const running = (wo.sessions || []).find((s) => !s.endAt);
+    let msg = `Close work order "${wo.titleEn}"?\n\nIt will be marked completed — closed by manager.`;
+    if (running) msg += `\n\n⚠ ${running.employeeName} is clocked into this job right now; closing will end their session.`;
+    if (!confirm(msg)) return;
+    try {
+      await api('/api/manager/work-orders/' + wo.id + '/close', { method: 'POST', body: { note: $('#mwCloseNote').value } });
+      toast('Work order closed ✓'); renderMgrWo(wo.id, 'details');
+    } catch (e) { $('#mwCloseErr').textContent = e.message; }
   };
   const delWo = $('#mwDelete');
   if (delWo) delWo.onclick = async () => {

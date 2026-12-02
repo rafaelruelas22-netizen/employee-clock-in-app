@@ -349,11 +349,30 @@ The app also runs the maintenance side of the business:
 - **Explicit completion only:** a work order is *never* completed
   implicitly — not by job clock-out, not by adding receipts, not by
   switching to another job, not by filing a report, and not from the
-  manager's edit screen. The only path to **completed** is the assigned
+  manager's edit screen. The path to **completed** is the assigned
   technician tapping the dedicated **Mark completed** button on that
-  work order and confirming with a completion note (photo optional).
-  Only that action stamps `completedAt`/`completedBy` and fires the
-  "Work order completed" push.
+  work order and confirming with a completion note (photo optional) —
+  that action stamps `completedAt`/`completedBy` and fires the
+  "Work order completed" push — or the manager's own **Close work
+  order** action below.
+- **Closing a work order (manager):** from the work order's Details
+  tab, **Close work order** finishes the job on the manager's say-so —
+  "the job is done, wrap it up." It is distinct from **Cancel** (the
+  job won't happen) and from employee completion: the order lands in
+  **completed** with `completedBy` empty and `closedByManager: true`,
+  so the detail view, the work-order list, customer pages, and the
+  PDF/Excel exports all show it as **Closed by manager** (exports print
+  "Closed by manager" as the completer, never an employee name). An
+  optional closing note is stored as the completion note (blank →
+  "Closed by manager"). Only open / in-progress orders can be closed;
+  if a technician is clocked into the job at that moment the confirm
+  warns by name and closing ends their session at that moment
+  (marked manager-closed; the session record stays and its time still
+  counts). The close is history-logged (`work_order_closed`), counts
+  as a completion in the monitor summary, and reopening the order
+  clears the stamp like any other completion. The manager edit screen
+  still cannot set status to completed directly — Close is the only
+  manager path.
 - **Job clock (per work order, for invoicing):** separate from the
   regular shift clock-in. The technician clocks in *on the work order*
   when heading out and clocks out when done, as many sessions as the

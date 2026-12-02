@@ -9,7 +9,7 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**698 checks passed, 0 failed.**
+**719 checks passed, 0 failed.**
 
 ## What was verified
 
@@ -309,6 +309,25 @@ server over HTTP the way phones and the manager browser would.
   session **closed at the deletion moment and marked
   managerClosed** inside the snapshot. The monitor summary lists
   neither deleted order nor the running session afterwards.
+- **Manager closes a work order, 21 checks:** `POST
+  /api/manager/work-orders/:id/close` with an employee device token
+  or no auth returns **401**; an unknown id returns **404**. Closing
+  an **open** order with a note lands it in `completed` with
+  `closedByManager: true`, `completedBy: null`, the note stored as
+  the completion note, and `completedAt` set; the monitor summary
+  counts it among the last-24h completions, history holds one
+  `work_order_closed` entry (status open → completed), and the PDF
+  and Excel exports print **"Closed by manager"** as the completer.
+  Closing it again returns **400**. Closing an **in-progress** order
+  with a job session **still running** and a blank note defaults the
+  note to "Closed by manager", ends the running session at the close
+  moment marked `managerClosed` (record kept, employee's
+  `/api/me` shows no active session), and the employee's list shows
+  the order simply as completed. Reopening clears `closedByManager`
+  and the completion stamp; closing a **cancelled** order returns
+  **400**, and a manager edit still cannot set `status: completed`
+  directly. Served `app.js` carries the Close button, note field,
+  and the Closed-by-manager labels.
 - **Drafts:** completion, receipt, and report drafts save via
   `PUT /api/me/drafts` and fetch back **intact**; a bad kind is
   rejected and a draft for someone else's work order is 404; saving a
