@@ -144,17 +144,29 @@ Open it, go to **Manager**, log in with `MANAGER_PASSWORD`, then:
   who's on site now, with clock-in photos; recent punches with photo
   thumbnails, tap to enlarge; outside-fence attempts; phone alerts; the
   Muse monitoring key), **Work Orders**, **Reports**, **Customers**,
-  **Team**, **Pay Period**, **Schedule**, **Work as GC** and **Work as Janitor**
+  **Team**, **Pay Period**, **GC Schedule**, **Janitor Schedule**, **Work as GC** and **Work as Janitor**
   (field-work modes — see "Field work" below), and **Setup**. The board also has the
   full punch-correction toolkit (next bullet). Employee editing
   (add/edit, PINs, team assignment, activate/deactivate, personal
-  links) lives in the **Team** tab; site editing lives in **Setup**; the **Schedule** tab is a Mon–Sun week with
-  add/edit/remove shifts — tapping a day opens its detail: who's on at
-  each location, plus a clearly separated **Not scheduled this day**
-  list (every active employee with no shift anywhere that day, sorted
-  by name with GC / Janitorial badges) so the manager can see at a
-  glance who can be called in to cover a call-off (employees see
-  "Your schedule this week" and never see the not-scheduled list).
+  links) lives in the **Team** tab; site editing lives in **Setup**; the two **schedule tabs** — **GC Schedule** and
+  **Janitor Schedule**, one per team — each show a Mon–Sun **roster
+  grid** for that team only: rows are the team's active employees,
+  columns the days of the week. Every shift is a big tappable chip —
+  tap it to edit or remove it; tap ＋ in an empty part of a cell to
+  add a shift for that person on that day; tap a day heading to open
+  the day's detail: who's on at each location, plus a clearly
+  separated **Not scheduled this day** list (that team's active
+  employees with no shift anywhere that day, sorted by name with
+  GC / Janitorial badges) so the manager can see at a glance who can
+  be called in to cover a call-off (employees see "Your schedule
+  this week" and never see the not-scheduled list). An **Assign
+  shifts** panel bulk-creates shifts: pick a site, start/end times,
+  any number of the team's employees, and any days of the displayed
+  week (with **Weekdays** / **All week** shortcuts) — one submit
+  creates every combination as an ordinary shift record, skipping
+  exact duplicates and reporting how many were created and skipped
+  (max 200 per assignment). The single Add Shift form remains in
+  each tab as well.
   **Night shifts** are first-class: in Add/Edit Shift an end time
   *earlier* than the start time means the shift runs past midnight
   and ends the **next day** (10:00 PM → 6:00 AM = 8 hrs) — the form

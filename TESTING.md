@@ -9,8 +9,34 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**798 checks passed, 0 failed.**
+**822 checks passed, 0 failed.**
 
+- **Scheduler redesign — two team tabs, roster grid, bulk assign:**
+  the single manager **Schedule** tab is replaced by **GC Schedule**
+  and **Janitor Schedule** tabs in the same tab-bar position (after
+  Pay Period, before Work as GC), dispatching to
+  `drawSchedule('gc' | 'janitorial')`. Served-`app.js` checks: no
+  single `schedule: 'Schedule'` tab remains; the roster grid filters
+  its rows to the tab team's active employees and its shifts to
+  those employees; shift chips (`class="shift chip" data-shift=`)
+  are big tap targets wired to the existing editor (with
+  `stopPropagation`, so chip taps and day taps never collide); empty
+  cells carry `data-addcell` and prefill Add Shift with that
+  employee + date; the day detail's not-scheduled list is filtered
+  to the tab's team. **Bulk assign** (`POST /api/manager/shifts/bulk`,
+  manager-only): creates the full Cartesian product (2 employees ×
+  3 days = 6 ordinary shift records, visible in the manager payload
+  and in the employee's own schedule with an unchanged payload
+  shape — still no `notScheduled` key); re-submitting skips exact
+  duplicates and counts them (0 created / 6 skipped); a partial
+  overlap creates only the missing combinations (2 created /
+  2 skipped); an overnight bulk shift (22:00 → 06:00) is stored
+  `overnight` with `endDate` +1 and 480 duration minutes; empty
+  employee/day selections, end == start, an unknown employee, an
+  inactive employee, and an unknown site are all 400; a
+  202-combination request is rejected with the 200-limit message;
+  an employee device gets 401. Scheduled shifts are not
+  history-logged (unchanged), so bulk creates write no history.
 - **Single-site adoption of an existing site:** creating a
   single-site customer whose name matches an unassigned site (or
   switching multi→single with a same-name unassigned site) **links**

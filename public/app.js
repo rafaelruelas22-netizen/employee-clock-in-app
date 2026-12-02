@@ -937,8 +937,8 @@ async function renderManagerGate() {
 let mgrUnreviewed = 0; // unreviewed field-report count, shown on the Reports tab label
 function reportsTabLabel() { return mgrUnreviewed > 0 ? `Reports (${mgrUnreviewed})` : 'Reports'; }
 function tabs() {
-  const labels = { board: 'On Site / Punches', workorders: 'Work Orders', reports: reportsTabLabel(), customers: 'Customers', team: 'Team', payperiod: 'Pay Period', schedule: 'Schedule', fieldgc: 'Work as GC', fieldjanitor: 'Work as Janitor', setup: 'Setup' };
-  return `<div class="tabs">${['board', 'workorders', 'reports', 'customers', 'team', 'payperiod', 'schedule', 'fieldgc', 'fieldjanitor', 'setup'].map((t) => `<button data-tab="${t}" class="${mgrTab === t ? 'on' : ''}">${labels[t]}</button>`).join('')}</div>`;
+  const labels = { board: 'On Site / Punches', workorders: 'Work Orders', reports: reportsTabLabel(), customers: 'Customers', team: 'Team', payperiod: 'Pay Period', schedulegc: 'GC Schedule', schedulejanitor: 'Janitor Schedule', fieldgc: 'Work as GC', fieldjanitor: 'Work as Janitor', setup: 'Setup' };
+  return `<div class="tabs">${['board', 'workorders', 'reports', 'customers', 'team', 'payperiod', 'schedulegc', 'schedulejanitor', 'fieldgc', 'fieldjanitor', 'setup'].map((t) => `<button data-tab="${t}" class="${mgrTab === t ? 'on' : ''}">${labels[t]}</button>`).join('')}</div>`;
 }
 // Display label for a site that belongs to a customer: "Customer — Site".
 const siteLabel = (s) => (s && s.customerName ? `${s.customerName} — ${s.name}` : (s ? s.name : ''));
@@ -952,7 +952,7 @@ async function renderManager() {
   if (mgrTab !== 'fieldgc' && mgrTab !== 'fieldjanitor') fieldMode = null; // leaving the field tabs ends field rendering (the session itself can be reused on return)
   app.innerHTML = tabs() + '<div id="mgrBody"><p class="muted">Loading…</p></div>';
   app.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { mgrTab = b.dataset.tab; renderManager(); }; });
-  ({ board: drawBoard, workorders: drawWorkOrders, reports: drawReports, customers: drawCustomers, team: drawTeam, payperiod: drawPayPeriod, schedule: drawSchedule, fieldgc: () => enterFieldTab('gc'), fieldjanitor: () => enterFieldTab('janitor'), setup: drawSetup })[mgrTab]();
+  ({ board: drawBoard, workorders: drawWorkOrders, reports: drawReports, customers: drawCustomers, team: drawTeam, payperiod: drawPayPeriod, schedulegc: () => drawSchedule('gc'), schedulejanitor: () => drawSchedule('janitorial'), fieldgc: () => enterFieldTab('gc'), fieldjanitor: () => enterFieldTab('janitor'), setup: drawSetup })[mgrTab]();
   // Keep the Reports tab label's unreviewed count fresh in the background.
   api('/api/manager/reports').then((r) => {
     if (r.unreviewedCount !== mgrUnreviewed) {
@@ -1782,7 +1782,22 @@ async function drawPayPeriodDay(empId, date, emps, sts) {
   }; });
 }
 
-async function drawSchedule() {
+// ---------------- manager: schedules (one tab per team) ----------------
+// The old single Schedule tab is now TWO tabs — GC Schedule and
+// Janitor Schedule — each showing only that team's world as a roster
+// grid: rows = the team's active employees, columns = the days of
+// the displayed week. A shift is a big tappable chip (tap = edit /
+// remove); tapping an empty part of a cell (or its ＋) opens Add
+// Shift prefilled with that employee + date; tapping a day heading
+// opens the day detail (per-site lists + the not-scheduled cover
+// list, scoped to the tab's team). The "Assign shifts" panel
+// bulk-creates one shift for several employees across several days
+// in a single submit.
+let schedFlash = ''; // one-line result ("Created N shifts…") kept across the bulk-assign redraw
+async function drawSchedule(team) {
+  team = team === 'janitorial' ? 'janitorial' : 'gc';
+  const teamTitle = team === 'janitorial' ? 'Janitor Schedule' : 'GC Schedule';
+  const teamNoun = team === 'janitorial' ? 'Janitorial' : 'GC';
   const body = $('#mgrBody');
   const mon = mondayOf(new Date()); mon.setDate(mon.getDate() + weekOffset * 7);
   const sun = new Date(mon); sun.setDate(sun.getDate() + 6);
@@ -1790,15 +1805,40 @@ async function drawSchedule() {
     api(`/api/manager/shifts?from=${dateKey(mon)}&to=${dateKey(sun)}`),
     api('/api/manager/employees'), api('/api/manager/sites')]);
   const days = [...Array(7)].map((_, i) => { const d = new Date(mon); d.setDate(d.getDate() + i); return d; });
-  body.innerHTML = `<div class="card"><h3>Schedule — week of ${dateKey(mon)}</h3>
+  const teamEmps = emps.employees.filter((e) => e.active && e.team === team).sort((a, b) => a.name.localeCompare(b.name));
+  const teamIds = new Set(teamEmps.map((e) => e.id));
+  const teamShifts = sch.shifts.filter((s) => teamIds.has(s.employeeId));
+  const activeSites = sts.sites.filter((s) => s.active !== false);
+  const flash = schedFlash; schedFlash = '';
+  const gridRows = teamEmps.map((e) => `<tr><td class="who"><strong>${esc(e.name)}</strong></td>${days.map((d) => {
+    const dk = dateKey(d);
+    const cellShifts = teamShifts.filter((s) => s.employeeId === e.id && s.date === dk);
+    return `<td class="cell" data-addcell="${e.id}|${dk}">${cellShifts.map((s) => `<div class="shift chip" data-shift="${s.id}"><strong>${esc(s.siteName)}</strong><br>${shiftRangeText(s)}</div>`).join('')}<div class="plus">＋</div></td>`;
+  }).join('')}</tr>`).join('');
+  body.innerHTML = `<div class="card"><h3>${teamTitle} — week of ${dateKey(mon)}</h3>
     <div class="row"><button class="secondary" id="wkPrev">← Prev week</button><button class="secondary" id="wkThis">This week</button><button class="secondary" id="wkNext">Next week →</button></div>
-    <div class="week">${days.map((d) => `<div class="day" data-day="${dateKey(d)}"><div class="d">${d.toLocaleDateString([], { weekday: 'short' })} ${d.getDate()}</div>
-      ${sch.shifts.filter((s) => s.date === dateKey(d)).map((s) => `<div class="shift" data-shift="${s.id}"><strong>${esc(s.employeeName)}</strong><br>${shiftRangeText(s)}<br>${esc(s.siteName)}${s.note ? '<br>' + esc(s.note) : ''}</div>`).join('') || '<span class="muted">—</span>'}
-    </div>`).join('')}</div>
-    <p class="muted">Tap a day to see who's on at each location — and who isn't scheduled, for call-offs. Tap a shift to edit or remove it.</p></div>
+    <p class="muted">Tap a shift to edit or remove it. Tap ＋ in a cell to add a shift for that person on that day. Tap a day heading for the day's detail — who's on at each location, and who isn't scheduled, for call-offs.</p>
+    ${flash ? `<p class="ok">${esc(flash)}</p>` : ''}
+    <div class="schedwrap"><table class="roster"><thead><tr><th class="who">${teamNoun} crew</th>${days.map((d) => `<th class="dayhead" data-day="${dateKey(d)}">${d.toLocaleDateString([], { weekday: 'short' })} ${d.getDate()}</th>`).join('')}</tr></thead>
+    <tbody>${gridRows || `<tr><td colspan="8" class="muted">No active ${teamNoun} crew yet — add them in the Team tab.</td></tr>`}</tbody></table></div>
+    <div class="row" style="margin-top:10px"><button id="bulkOpen">Assign shifts</button></div>
+    <div id="bulkPanel" hidden>
+      <h4>Assign shifts — ${teamNoun} team</h4>
+      <label>Site</label><select id="bkSite">${activeSites.map((s) => `<option value="${s.id}">${esc(siteLabel(s))}</option>`).join('')}</select>
+      <div class="row"><div><label>Start</label><input id="bkStart" type="time" value="08:00"></div><div><label>End</label><input id="bkEnd" type="time" value="17:00"></div></div>
+      <div class="muted" id="bkHint"></div>
+      <label>Employees</label>
+      <label class="row" style="font-weight:400;color:var(--ink)"><input type="checkbox" id="bkAll" style="width:auto"> Select all</label>
+      <div id="bkEmps">${teamEmps.map((e) => `<label class="row" style="font-weight:400;color:var(--ink)"><input type="checkbox" class="bkEmp" value="${e.id}" style="width:auto"> ${esc(e.name)}</label>`).join('') || '<p class="muted">No active crew on this team.</p>'}</div>
+      <label>Days (week of ${dateKey(mon)})</label>
+      <div class="row" style="flex-wrap:wrap">${days.map((d) => `<button type="button" class="secondary small bkDay" data-bkdate="${dateKey(d)}">${d.toLocaleDateString([], { weekday: 'short' })} ${d.getMonth() + 1}/${d.getDate()}</button>`).join('')}</div>
+      <div class="row"><button type="button" class="secondary small" id="bkWeekdays">Weekdays</button><button type="button" class="secondary small" id="bkAllWeek">All week</button><button type="button" class="secondary small" id="bkClearDays">Clear</button></div>
+      <div class="row" style="margin-top:8px"><button id="bkGo">Assign shifts</button></div>
+      <span class="err" id="bkErr"></span>
+    </div></div>
     <div id="dayDetail"></div>
     <div class="card"><h3>Add a shift</h3>
-      <label>Employee</label><select id="shEmp">${emps.employees.filter((e) => e.active).map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>
+      <label>Employee</label><select id="shEmp">${teamEmps.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>
       <label>Site</label><select id="shSite">${sts.sites.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select>
       <label>Date</label><input id="shDate" type="date" value="${dateKey(new Date())}">
       <div class="row"><div><label>Start</label><input id="shStart" type="time" value="08:00"></div><div><label>End</label><input id="shEnd" type="time" value="17:00"></div></div>
@@ -1806,29 +1846,56 @@ async function drawSchedule() {
       <label>Note</label><input id="shNote">
       <button id="shAdd">Add shift</button> <span class="err" id="shErr"></span></div>
     <div id="shiftEdit"></div>`;
-  $('#wkPrev').onclick = () => { weekOffset--; drawSchedule(); };
-  $('#wkThis').onclick = () => { weekOffset = 0; drawSchedule(); };
-  $('#wkNext').onclick = () => { weekOffset++; drawSchedule(); };
+  const redraw = () => drawSchedule(team);
+  $('#wkPrev').onclick = () => { weekOffset--; redraw(); };
+  $('#wkThis').onclick = () => { weekOffset = 0; redraw(); };
+  $('#wkNext').onclick = () => { weekOffset++; redraw(); };
   $('#shAdd').onclick = async () => {
-    try { await api('/api/manager/shifts', { method: 'POST', body: { employeeId: Number($('#shEmp').value), siteId: Number($('#shSite').value), date: $('#shDate').value, start: $('#shStart').value, end: $('#shEnd').value, note: $('#shNote').value } }); drawSchedule(); }
+    try { await api('/api/manager/shifts', { method: 'POST', body: { employeeId: Number($('#shEmp').value), siteId: Number($('#shSite').value), date: $('#shDate').value, start: $('#shStart').value, end: $('#shEnd').value, note: $('#shNote').value } }); redraw(); }
     catch (e) { $('#shErr').textContent = e.message; }
   };
   const updShHint = () => { const el = $('#shHint'); if (el) el.textContent = shiftHintText($('#shStart').value, $('#shEnd').value); };
   $('#shStart').oninput = updShHint; $('#shEnd').oninput = updShHint; $('#shStart').onchange = updShHint; $('#shEnd').onchange = updShHint; updShHint();
+  // ----- bulk assign panel -----
+  $('#bulkOpen').onclick = () => { const p = $('#bulkPanel'); p.hidden = !p.hidden; };
+  const updBkHint = () => { const el = $('#bkHint'); if (el) el.textContent = shiftHintText($('#bkStart').value, $('#bkEnd').value); };
+  $('#bkStart').oninput = updBkHint; $('#bkEnd').oninput = updBkHint; $('#bkStart').onchange = updBkHint; $('#bkEnd').onchange = updBkHint; updBkHint();
+  $('#bkAll').onchange = (e) => { body.querySelectorAll('.bkEmp').forEach((c) => { c.checked = e.target.checked; }); };
+  const bkDays = [...body.querySelectorAll('.bkDay')];
+  bkDays.forEach((b) => { b.onclick = () => b.classList.toggle('on'); });
+  const setBkDays = (pred) => bkDays.forEach((b, i) => b.classList.toggle('on', !!pred(i)));
+  $('#bkWeekdays').onclick = () => setBkDays((i) => i < 5);
+  $('#bkAllWeek').onclick = () => setBkDays(() => true);
+  $('#bkClearDays').onclick = () => setBkDays(() => false);
+  $('#bkGo').onclick = async () => {
+    const employeeIds = [...body.querySelectorAll('.bkEmp')].filter((c) => c.checked).map((c) => Number(c.value));
+    const dates = bkDays.filter((b) => b.classList.contains('on')).map((b) => b.dataset.bkdate);
+    const errEl = $('#bkErr'); errEl.textContent = '';
+    if (!employeeIds.length) { errEl.textContent = 'Pick at least one employee.'; return; }
+    if (!dates.length) { errEl.textContent = 'Pick at least one day.'; return; }
+    try {
+      const r = await api('/api/manager/shifts/bulk', { method: 'POST', body: { employeeIds, dates, siteId: Number($('#bkSite').value), startTime: $('#bkStart').value, endTime: $('#bkEnd').value } });
+      schedFlash = `Created ${r.created} shift${r.created === 1 ? '' : 's'}${r.skipped ? ` (${r.skipped} duplicate${r.skipped === 1 ? '' : 's'} skipped)` : ''}`;
+      toast(schedFlash + ' ✓');
+      redraw();
+    } catch (e) { errEl.textContent = e.message; }
+  };
   // Day detail: who's scheduled at each location that day, then —
   // clearly separated — who is NOT scheduled (the call-off cover
-  // list). The not-scheduled names come from the manager-only
+  // list). Scoped to THIS tab's team throughout: the scheduled lists
+  // carry only this team's shifts, and the not-scheduled names are
+  // this team's active crew (filtered from the manager-only
   // notScheduled map in the shifts payload; fall back to computing
-  // from the loaded roster + shifts if a payload ever lacks it.
+  // from the loaded roster + shifts if a payload ever lacks it).
   const drawDayDetail = (dk) => {
     const box = $('#dayDetail');
-    const dayShifts = sch.shifts.filter((s) => s.date === dk);
+    const dayShifts = teamShifts.filter((s) => s.date === dk);
     // Night shifts from the day before that run into this morning:
     // shown as light continuation lines under their site so the
     // early-morning coverage is visible on this day too.
     const prevD = new Date(dk + 'T12:00:00'); prevD.setDate(prevD.getDate() - 1);
     const prevKey = dateKey(prevD);
-    const contShifts = sch.shifts.filter((s) => s.date !== dk && shiftIsOn(s) && (s.endDate === dk || s.date === prevKey));
+    const contShifts = teamShifts.filter((s) => s.date !== dk && shiftIsOn(s) && (s.endDate === dk || s.date === prevKey));
     const bySite = new Map();
     for (const s of dayShifts) {
       if (!bySite.has(s.siteId)) bySite.set(s.siteId, { name: s.siteName, rows: [] });
@@ -1842,12 +1909,12 @@ async function drawSchedule() {
     }
     const contHtml = [...contBySite.values()].sort((a, b) => a.name.localeCompare(b.name)).map((g) => `<h4>${esc(g.name)}</h4>${g.rows.sort((a, b) => a.start.localeCompare(b.start)).map((s) => `<div class="row"><div class="muted"><strong>${esc(s.employeeName)}</strong> — night shift until ${s.end} (started ${s.date})</div></div>`).join('')}`).join('');
     let off = (sch.notScheduled || {})[dk];
+    if (off) off = off.filter((e) => e.team === team);
     if (!off) {
       const busy = new Set([...dayShifts, ...contShifts].map((s) => s.employeeId));
-      off = emps.employees.filter((e) => e.active && !busy.has(e.id)).map((e) => ({ id: e.id, name: e.name, team: e.team })).sort((a, b) => a.name.localeCompare(b.name));
+      off = teamEmps.filter((e) => !busy.has(e.id)).map((e) => ({ id: e.id, name: e.name, team: e.team })).sort((a, b) => a.name.localeCompare(b.name));
     }
-    const activeCount = emps.employees.filter((e) => e.active).length;
-    const offHtml = !activeCount ? '<p class="muted">No active crew.</p>'
+    const offHtml = !teamEmps.length ? '<p class="muted">No active crew.</p>'
       : !off.length ? '<p class="muted">Everyone is scheduled this day.</p>'
       : off.map((e) => `<div class="row"><div><strong>${esc(e.name)}</strong> <span class="pill">${e.team === 'janitorial' ? 'Janitorial team' : 'GC team'}</span></div></div>`).join('');
     box.innerHTML = `<div class="card"><h3>${new Date(dk + 'T12:00:00').toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}</h3>
@@ -1859,9 +1926,10 @@ async function drawSchedule() {
     box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
   body.querySelectorAll('[data-day]').forEach((el) => { el.onclick = () => drawDayDetail(el.dataset.day); });
-  body.querySelectorAll('[data-shift]').forEach((el) => { el.onclick = (ev) => {
-    ev.stopPropagation();
-    const s = sch.shifts.find((x) => x.id === Number(el.dataset.shift));
+  // Shift edit, opened by tapping a chip. The editor keeps the full
+  // employee list (a shift can be reassigned across teams; it then
+  // shows up in that team's tab).
+  const openShiftEdit = (s) => {
     $('#shiftEdit').innerHTML = `<div class="card"><h3>Edit shift — ${esc(s.employeeName)}, ${s.date}</h3>
       <label>Employee</label><select id="seEmp">${emps.employees.map((e) => `<option value="${e.id}" ${e.id === s.employeeId ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>
       <label>Site</label><select id="seSite">${sts.sites.map((x) => `<option value="${x.id}" ${x.id === s.siteId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
@@ -1872,8 +1940,23 @@ async function drawSchedule() {
       <div class="row"><button id="seSave">Save</button><button class="danger" id="seDel">Remove shift</button></div></div>`;
     const updSeHint = () => { const el = $('#seHint'); if (el) el.textContent = shiftHintText($('#seStart').value, $('#seEnd').value); };
     $('#seStart').oninput = updSeHint; $('#seEnd').oninput = updSeHint; $('#seStart').onchange = updSeHint; $('#seEnd').onchange = updSeHint; updSeHint();
-    $('#seSave').onclick = async () => { try { await api('/api/manager/shifts/' + s.id, { method: 'PUT', body: { employeeId: Number($('#seEmp').value), siteId: Number($('#seSite').value), date: $('#seDate').value, start: $('#seStart').value, end: $('#seEnd').value, note: $('#seNote').value } }); drawSchedule(); } catch (e) { toast(e.message, 6000); } };
-    $('#seDel').onclick = async () => { await api('/api/manager/shifts/' + s.id, { method: 'DELETE' }); drawSchedule(); };
+    $('#seSave').onclick = async () => { try { await api('/api/manager/shifts/' + s.id, { method: 'PUT', body: { employeeId: Number($('#seEmp').value), siteId: Number($('#seSite').value), date: $('#seDate').value, start: $('#seStart').value, end: $('#seEnd').value, note: $('#seNote').value } }); redraw(); } catch (e) { toast(e.message, 6000); } };
+    $('#seDel').onclick = async () => { await api('/api/manager/shifts/' + s.id, { method: 'DELETE' }); redraw(); };
+    $('#shiftEdit').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
+  body.querySelectorAll('[data-shift]').forEach((el) => { el.onclick = (ev) => {
+    ev.stopPropagation();
+    const s = sch.shifts.find((x) => x.id === Number(el.dataset.shift));
+    if (s) openShiftEdit(s);
+  }; });
+  // Tapping an empty part of a cell (or its ＋) opens Add Shift
+  // prefilled with that employee + date.
+  body.querySelectorAll('[data-addcell]').forEach((el) => { el.onclick = () => {
+    const [eid, dk] = el.dataset.addcell.split('|');
+    const empSel = $('#shEmp'); if (empSel) empSel.value = eid;
+    const dateSel = $('#shDate'); if (dateSel) dateSel.value = dk;
+    $('#shAdd').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    toast('Add shift — employee and date are set; pick the site and times');
   }; });
 }
 

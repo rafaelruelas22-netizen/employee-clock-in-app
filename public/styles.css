@@ -29,4 +29,12 @@ table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:7px 6px;b
 #lightbox img{max-width:94vw;max-height:90vh;border-radius:10px}
 .week{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}.day{background:#fff;border:1px solid var(--line);border-radius:10px;padding:7px;min-height:74px;font-size:12px;cursor:pointer}
 .day .d{font-weight:700;margin-bottom:4px}.shift{background:#eaf2fa;border-radius:7px;padding:4px 6px;margin:3px 0;cursor:pointer}
+.schedwrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+table.roster{min-width:660px;font-size:13px}
+.roster th.dayhead{cursor:pointer;white-space:nowrap}
+.roster td.who,.roster th.who{min-width:104px}
+.roster td.cell{cursor:pointer;min-width:82px}
+.roster .chip{display:block;padding:10px 8px;margin:3px 0;border-radius:8px;font-size:12px;line-height:1.4;min-height:42px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.roster .plus{color:var(--muted);font-size:16px;text-align:center;padding:4px 0 2px}
+.bkDay.on{background:var(--brand);color:#fff}
 @media(max-width:640px){.week{grid-template-columns:1fr}.day{min-height:0}}

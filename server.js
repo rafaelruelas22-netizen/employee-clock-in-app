@@ -2408,6 +2408,37 @@ async function handle(req, res) {
       const s = { id: store.id(), employeeId: Number(b.employeeId), siteId: Number(b.siteId), date: b.date, start: b.start, end: b.end, note: b.note || '', ...timing };
       db.shifts.push(s); store.save(); return ok(res, { shift: pubShift(s) });
     }
+    // Bulk assign (the schedule tabs' "Assign shifts" panel): the
+    // Cartesian product of employees × dates at one site with one
+    // start/end. Each combination becomes a normal individual shift
+    // record — overnight derived per shift, exactly like a single
+    // create — so every other view treats them identically. Exact
+    // duplicates (same employee + date + site + start + end) are
+    // skipped and counted instead of erroring, which makes
+    // re-submitting a panel safe. Capped at 200 new combinations
+    // per call so one tap can't flood the store.
+    if (p === '/api/manager/shifts/bulk' && method === 'POST') {
+      const employeeIds = [...new Set((Array.isArray(b.employeeIds) ? b.employeeIds : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+      const dates = [...new Set((Array.isArray(b.dates) ? b.dates : []).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '')))];
+      const start = b.startTime || b.start, end = b.endTime || b.end;
+      if (!employeeIds.length) return err(res, 400, 'Pick at least one employee.');
+      if (!dates.length) return err(res, 400, 'Pick at least one day.');
+      const site = db.sites.find((s) => s.id === Number(b.siteId));
+      if (!site) return err(res, 400, 'Pick a valid site.');
+      const picked = employeeIds.map((id) => db.employees.find((e) => e.id === id));
+      if (picked.some((e) => !e)) return err(res, 400, 'One of the picked employees no longer exists.');
+      if (picked.some((e) => !e.active)) return err(res, 400, 'One of the picked employees is inactive — reactivate them in the Team tab first.');
+      if (employeeIds.length * dates.length > 200) return err(res, 400, `That is ${employeeIds.length * dates.length} shifts at once — the limit is 200 per assignment. Pick fewer employees or days.`);
+      if (!shiftTiming(dates[0], start, end)) return err(res, 400, end === start && start ? 'A shift cannot end at the same time it starts.' : 'Shifts need a start time and an end time (an end earlier than the start means a night shift ending the next day).');
+      let created = 0, skipped = 0; const made = [];
+      for (const eid of employeeIds) for (const date of dates) {
+        if (db.shifts.some((s) => s.employeeId === eid && s.date === date && s.siteId === site.id && s.start === start && s.end === end)) { skipped++; continue; }
+        const s = { id: store.id(), employeeId: eid, siteId: site.id, date, start, end, note: b.note || '', ...shiftTiming(date, start, end) };
+        db.shifts.push(s); made.push(s); created++;
+      }
+      if (created) store.save();
+      return ok(res, { created, skipped, shifts: made.map(pubShift) });
+    }
     const shiftMatch = p.match(/^\/api\/manager\/shifts\/(\d+)$/);
     if (shiftMatch && method === 'PUT') {
       const s = db.shifts.find((x) => x.id === Number(shiftMatch[1]));

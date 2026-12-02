@@ -337,6 +337,61 @@ async function main() {
     check('edit to end == start still rejected', r.status === 400);
     check('app.js: overnight label + continuation line + live form hint', schedJs.includes('(next day)') && schedJs.includes('night shift until') && schedJs.includes('Ends next day') && schedJs.includes('shiftRangeText') && schedJs.includes('shiftHintText') && schedJs.includes('shHint') && schedJs.includes('seHint'));
 
+    console.log('\n— Scheduler redesign: GC / Janitor tabs, roster grid, bulk assign —');
+    // Tab bar: the single Schedule tab is gone; two team tabs sit in
+    // its place (after Pay Period, before Work as GC).
+    const appJsSched = await (await fetch(BASE + '/app.js')).text();
+    check('app.js: manager tab bar has GC Schedule + Janitor Schedule where Schedule was', appJsSched.includes("schedulegc: 'GC Schedule'") && appJsSched.includes("schedulejanitor: 'Janitor Schedule'") && appJsSched.indexOf("'payperiod'") < appJsSched.indexOf("'schedulegc'") && appJsSched.indexOf("'schedulejanitor'") < appJsSched.indexOf("'fieldgc'"), '');
+    check('app.js: no single manager Schedule tab remains', !appJsSched.includes("schedule: 'Schedule'") && !appJsSched.includes("schedule: drawSchedule"));
+    check('app.js: the two schedule tabs dispatch to drawSchedule with their team', appJsSched.includes("schedulegc: () => drawSchedule('gc')") && appJsSched.includes("schedulejanitor: () => drawSchedule('janitorial')"));
+    // Roster grid: rows are the tab team's active employees only,
+    // shifts are tappable chips, empty cells open a prefilled Add.
+    check('app.js: roster grid filters rows to the tab team\'s active employees', appJsSched.includes('e.active && e.team === team') && appJsSched.includes('teamIds') && appJsSched.includes('teamShifts'));
+    check('app.js: shift chips are big tap targets wired to the editor', appJsSched.includes('class="shift chip" data-shift=') && appJsSched.includes('openShiftEdit') && appJsSched.includes('ev.stopPropagation()'));
+    check('app.js: tapping a cell opens Add Shift prefilled (employee + date)', appJsSched.includes('data-addcell=') && appJsSched.includes("empSel.value = eid") && appJsSched.includes("dateSel.value = dk"));
+    check('app.js: day detail is team-scoped (not-scheduled filtered to the tab team)', appJsSched.includes('off.filter((e) => e.team === team)') && appJsSched.includes('data-day'));
+    // Bulk panel wiring.
+    check('app.js: bulk Assign shifts panel (site, times + overnight hint, checklist + Select all, day toggles + quick actions)', appJsSched.includes('id="bulkOpen"') && appJsSched.includes('id="bkSite"') && appJsSched.includes('id="bkStart"') && appJsSched.includes('id="bkEnd"') && appJsSched.includes('id="bkHint"') && appJsSched.includes('class="bkEmp"') && appJsSched.includes('id="bkAll"') && appJsSched.includes('Select all') && appJsSched.includes('data-bkdate=') && appJsSched.includes('id="bkWeekdays"') && appJsSched.includes('id="bkAllWeek"') && appJsSched.includes('id="bkClearDays"') && appJsSched.includes("'/api/manager/shifts/bulk'"));
+    check('app.js: bulk result line reports created + duplicates skipped', appJsSched.includes('Created ${r.created} shift') && appJsSched.includes('duplicate') && appJsSched.includes('skipped'));
+    // Bulk endpoint: Cartesian product 2 employees × 3 days.
+    const bkDays1 = ['2027-04-12', '2027-04-13', '2027-04-14'];
+    r = await req('/api/manager/shifts/bulk', { method: 'POST', cookie, body: { employeeIds: [emp.id, zoe.id], dates: bkDays1, siteId: oakwood.id, startTime: '08:00', endTime: '16:00' } });
+    check('bulk assign creates 2 employees × 3 days = 6 shifts', r.status === 200 && r.data.created === 6 && r.data.skipped === 0, JSON.stringify(r.data).slice(0, 200));
+    r = await req(`/api/manager/shifts?from=${bkDays1[0]}&to=${bkDays1[2]}`, { cookie });
+    const bkMade = r.data.shifts.filter((s) => bkDays1.includes(s.date) && [emp.id, zoe.id].includes(s.employeeId) && s.start === '08:00' && s.end === '16:00');
+    check('bulk shifts are ordinary shift records in the manager payload', bkMade.length === 6 && bkMade.every((s) => s.siteId === oakwood.id && s.overnight === false && s.durationMinutes === 480), JSON.stringify(bkMade).slice(0, 200));
+    r = await req(`/api/me/schedule?from=${bkDays1[0]}&to=${bkDays1[2]}`, { device });
+    check('employee sees their bulk-assigned shifts (payload shape unchanged, no notScheduled)', r.status === 200 && r.data.shifts.filter((s) => bkDays1.includes(s.date)).length === 3 && !('notScheduled' in r.data), JSON.stringify(r.data).slice(0, 200));
+    // Re-submit: everything is an exact duplicate now.
+    r = await req('/api/manager/shifts/bulk', { method: 'POST', cookie, body: { employeeIds: [emp.id, zoe.id], dates: bkDays1, siteId: oakwood.id, startTime: '08:00', endTime: '16:00' } });
+    check('bulk re-submit skips exact duplicates and counts them', r.status === 200 && r.data.created === 0 && r.data.skipped === 6, JSON.stringify(r.data));
+    // Partial overlap: one new day creates only the missing combos.
+    r = await req('/api/manager/shifts/bulk', { method: 'POST', cookie, body: { employeeIds: [emp.id, zoe.id], dates: [bkDays1[2], '2027-04-15'], siteId: oakwood.id, startTime: '08:00', endTime: '16:00' } });
+    check('bulk partial overlap creates only the new combinations', r.status === 200 && r.data.created === 2 && r.data.skipped === 2, JSON.stringify(r.data));
+    // Overnight bulk shift: same overnight derivation as single create.
+    r = await req('/api/manager/shifts/bulk', { method: 'POST', cookie, body: { employeeIds: [zoe.id], dates: ['2027-04-16'], siteId: oakwood.id, startTime: '22:00', endTime: '06:00' } });
+    check('bulk overnight shift created', r.status === 200 && r.data.created === 1 && r.data.shifts.length === 1, JSON.stringify(r.data).slice(0, 200));
+    const bkNight = r.data.shifts[0];
+    check('bulk overnight shift stored overnight, ends next day, 8h duration', bkNight.overnight === true && bkNight.endDate === '2027-04-17' && bkNight.durationMinutes === 480, JSON.stringify(bkNight));
+    // Validation.
+    r = await req('/api/manager/shifts/bulk', { method: 'POST', cookie, body: { employeeIds: [], dates: bkDays1, siteId: oakwood.id, startTime: '08:00', endTime: '16:00' } });
+    check('bulk with no employees rejected', r.status === 400);
+    r = await req('/api/manager/shifts/bulk', { method: 'POST', cookie, body: { employeeIds: [emp.id], dates: [], siteId: oakwood.id, startTime: '08:00', endTime: '16:00' } });
+    check('bulk with no days rejected', r.status === 400);
+    r = await req('/api/manager/shifts/bulk', { method: 'POST', cookie, body: { employeeIds: [emp.id], dates: bkDays1, siteId: oakwood.id, startTime: '08:00', endTime: '08:00' } });
+    check('bulk with end == start rejected', r.status === 400);
+    r = await req('/api/manager/shifts/bulk', { method: 'POST', cookie, body: { employeeIds: [999999], dates: bkDays1, siteId: oakwood.id, startTime: '08:00', endTime: '16:00' } });
+    check('bulk with an unknown employee rejected', r.status === 400);
+    r = await req('/api/manager/shifts/bulk', { method: 'POST', cookie, body: { employeeIds: [ina.id], dates: bkDays1, siteId: oakwood.id, startTime: '08:00', endTime: '16:00' } });
+    check('bulk with an inactive employee rejected', r.status === 400);
+    r = await req('/api/manager/shifts/bulk', { method: 'POST', cookie, body: { employeeIds: [emp.id], dates: bkDays1, siteId: 999999, startTime: '08:00', endTime: '16:00' } });
+    check('bulk with an unknown site rejected', r.status === 400);
+    const manyDates = []; { const d0 = new Date('2027-05-03T00:00:00Z'); for (let i = 0; i < 101; i++) { const d = new Date(d0); d.setUTCDate(d.getUTCDate() + i); manyDates.push(d.toISOString().slice(0, 10)); } }
+    r = await req('/api/manager/shifts/bulk', { method: 'POST', cookie, body: { employeeIds: [emp.id, zoe.id], dates: manyDates, siteId: oakwood.id, startTime: '08:00', endTime: '16:00' } });
+    check('bulk over the 200-shift cap rejected with a clear message', r.status === 400 && /200/.test(r.data.error || ''), JSON.stringify(r.data).slice(0, 200));
+    r = await req('/api/manager/shifts/bulk', { method: 'POST', device, body: { employeeIds: [emp.id], dates: bkDays1, siteId: oakwood.id, startTime: '08:00', endTime: '16:00' } });
+    check('employee device cannot bulk-assign shifts (401)', r.status === 401);
+
     console.log('\n— Pay-period math (known shift, Nov 10 2026) —');
     r = await req('/api/manager/employees', { method: 'POST', cookie, body: { name: 'Payroll Worker' } });
     const payEmp = r.data.employee;
