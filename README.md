@@ -219,7 +219,17 @@ active employees; if two employees share a name, the one whose PIN
 verifies is the one logged in. Every failure — unknown name or wrong
 PIN — returns the same generic "Wrong name or PIN." The PINs are set
 by the manager in **Setup → Crew** (on Add employee, or later via
-Edit) — they are stored hashed and write-only. **The PIN is used only
+Edit). Verification uses a salted hash, as before; when a PIN is set
+it is **also stored encrypted** (`pinEnc`, AES-256-GCM with a key
+generated once into `settings.pinKey`) so the manager can read it
+back to an employee who forgot it: **Setup → Crew → Show PIN** on the
+employee's row (`GET /api/manager/employees/:id/pin`, manager session
+only — the one place a plaintext PIN ever leaves the server; it is
+never in lists, payloads, logs, history, or exports, and never in
+plaintext in `db.json`). PINs set before this existed are hash-only
+and unrecoverable — the row says "PIN not viewable (set before this
+update)" until the manager sets a fresh PIN. Clearing a PIN clears
+both the hash and the encrypted copy. **The PIN is used only
 for this login**: nothing inside the app (punching, job clock, reports,
 receipts, completion) ever asks for it.
 
@@ -278,7 +288,17 @@ The app also runs the maintenance side of the business:
   phone — site, title, details, and photos. It lands as **submitted**;
   the manager reads it in Manager → **Reports** tab and marks it
   **reviewed**. Submitting a report fires the same ntfy phone push
-  ("New field report").
+  ("New field report"). The manager can also **correct** a report in
+  the Reports tab: **Edit** changes the title, details, and site
+  (validated); the edited text becomes canonical — for a Spanish
+  report the stored English translation is replaced with the same
+  edited text, so no stale translation survives — and the report is
+  stamped `editedAt` and shown with an **"Edited by manager"** marker.
+  **Delete** (with a confirm) removes the report and its photo files,
+  after snapshotting the full record into history. Both are
+  history-logged (`report_edited` with field-level from→to,
+  `report_deleted` with the snapshot) and manager-only — employees
+  can never edit or delete their own reports.
 - **Work orders (manager):** in the Manager → **Work Orders** tab, the
   manager creates a work order in three
   labelled steps — **Details** (site, title, description, optional due
@@ -457,12 +477,24 @@ The manager can also do field work **as an employee** — through the
 normal employee flows and rules, not backend overrides (the overrides
 on the Board and Pay Period tabs stay available too).
 
-- **One field profile:** field work runs through a single employee
-  record of the manager's own, stored as `settings.fieldEmployeeId`.
-  Set it up the first time either field tab is opened, or any time in
-  **Setup → Field work profile**: pick an existing employee record as
-  "me", or create one on the spot with a name (created on the **GC
-  team** so work orders can work). His punches, reports, job time and
+- **Always his own profile:** field work runs through a single
+  employee record that is the manager's **own**, under his own name —
+  tied to his manager identity, never another employee's record.
+  There is **no picker**: nothing in the app offers someone else's
+  profile. The record is **auto-created** (on the **GC team**, so
+  work orders can work) the first time either field tab is opened —
+  the first tap goes straight in — and stored as
+  `settings.fieldEmployeeId`; the name on it is
+  `settings.fieldName` (default **"Rafael"**), editable by him only
+  in **Setup → Field work profile** ("Your field name" + Save, which
+  renames his record). Repeated entries in either mode always reuse
+  the same one record. If the pointer somehow sits on someone else's
+  record (possible from a brief earlier window when a picker
+  existed), the Setup card says so plainly and offers one button —
+  **Switch to my own profile** — which creates his own fresh record
+  and leaves the other record untouched; entering a field tab in
+  that state likewise auto-creates his own record rather than ever
+  running as the other person. His punches, reports, job time and
   hours always land on this one record, in both modes — there is no
   split payroll identity.
 - **Two tabs, two modes:** **Work as GC** and **Work as Janitor** sit
@@ -482,10 +514,10 @@ on the Board and Pay Period tabs stay available too).
   session server-side, so it cannot be bypassed from the client. Mode
   is per-session: a GC session and a janitor session for the same
   record do not leak into each other.
-- **Janitorial-record warning:** if the field profile's record is on
-  the Janitorial team, the team rule still wins — work orders stay
-  blocked for that record even in GC mode until its team is changed in
-  Setup → Crew. The setup form and the field tab both say so plainly.
+- **Janitorial-record warning:** if his own field record's team is
+  changed to Janitorial in Setup → Crew, the team rule still wins —
+  work orders stay blocked for that record even in GC mode until its
+  team is changed back. The field tab says so plainly.
 - **Not overrides:** field-mode punches are ordinary employee punches
   (`managerEntry` stays false, no MANAGER OVERRIDE label) with the
   photo, GPS-fence and fresh-tag-tap rules enforced exactly as for

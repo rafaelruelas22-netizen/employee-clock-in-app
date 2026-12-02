@@ -9,34 +9,78 @@ local stub server that records the app's alert POSTs, and
 pseudo-translations (`EN(…)` / `ES(…)`) and can be taken "down" on
 demand — **tests never touch the real network**. It then drives the
 server over HTTP the way phones and the manager browser would.
-**575 checks passed, 0 failed.**
+**629 checks passed, 0 failed.**
 
 ## What was verified
 
-- **Field work modes (Work as GC / Work as Janitor), 44 checks:** the
-  field profile starts unset (`field-session` → 400
-  `no_field_profile`); minting requires a manager login (no cookie →
-  401, an employee credential → 401); a profile can be created on the
-  spot (lands on the GC team) or picked from existing employees, and
-  persists in settings. A GC-mode field session mints a normal `emp=`
-  cookie whose payload carries `fieldMode: 'gc'` and
-  `canWorkOrders: true`; entering the mode is history-logged as
-  `field_session_started`. Its punches obey the real rules (no tag tap
-  → 403 `tag_tap_required`; no photo → 400) and are ordinary employee
-  punches (`managerEntry: false`); reports file fine; a work order
-  assigned to the profile can be job-clocked and completed end to end.
-  A janitor-mode session for the SAME record reports
-  `canWorkOrders: false`, sees an empty WO list, 404 on WO detail and
-  403 on WO actions, while punches and reports still land on the same
-  record; the earlier GC session is unaffected (mode is per-session);
-  logout kills the session. Picking a Janitorial-team record as the
-  profile mints a GC-mode session whose WO list still stays empty and
-  whose WO actions stay 403 (the team rule beats the mode — the
-  client shows the warning). Served `app.js` carries both tabs before
-  Setup, the field-session/profile calls, the mode banner with Exit
-  field work, and no `/api/manager/preview` remnant (the cancelled
-  read-only preview was never shipped; its only local trace, a payload
-  builder refactor, was kept and its two dead builders removed).
+- **Field work modes (Work as GC / Work as Janitor), always his own
+  name:** the field profile starts unset (payload reads null with the
+  default field name "Rafael" and carries **no employee list**);
+  minting requires a manager login (no cookie → 401, an employee
+  credential → 401); posting an `employeeId` to the field-profile
+  endpoint (picking someone else) → 400 and changes nothing. The
+  **first field entry auto-creates** his own record — named Rafael,
+  GC team, exactly one new employee — and mints the session at once.
+  A GC-mode field session mints a normal `emp=` cookie whose payload
+  carries `fieldMode: 'gc'` and `canWorkOrders: true`; entering the
+  mode is history-logged as `field_session_started`. Its punches obey
+  the real rules (no tag tap → 403 `tag_tap_required`; no photo →
+  400) and are ordinary employee punches (`managerEntry: false`);
+  reports file fine; a work order assigned to the profile can be
+  job-clocked and completed end to end. A janitor-mode session for
+  the SAME record reports `canWorkOrders: false`, sees an empty WO
+  list, 404 on WO detail and 403 on WO actions, while punches and
+  reports still land on the same record; the earlier GC session is
+  unaffected (mode is per-session); logout kills the session. Saving
+  his field name renames his own record (same id; empty name → 400),
+  and repeated entries in both modes never duplicate the record
+  (exactly one "Rafael"). On seeded servers whose field pointer sits
+  on **someone else's** record: the profile payload shows that person
+  with `ownProfile: false`; saving a name does not rename them or
+  steal the pointer; **Switch to my own profile** creates his own GC
+  record named Rafael and leaves the other record untouched, after
+  which janitor mode acts as Rafael; and entering a field tab
+  directly in that state auto-creates his record rather than ever
+  minting as the other person. Served `app.js` carries both tabs
+  before Setup, the field-session/profile calls, the mode banner with
+  Exit field work, a picker-free field UI (no `fpPick`/`fpUse`/
+  `fpCreate`, no setup panel), the own-name Setup card ("Your field
+  name" + "Switch to my own profile"), and no `/api/manager/preview`
+  remnant (the cancelled read-only preview was never shipped; its
+  only local trace, a payload builder refactor, was kept and its two
+  dead builders removed).
+- **Viewable PINs (manager reveal):** an employee created with a PIN
+  reports `pinViewable: true` while no payload carries `pinEnc` or
+  the PIN itself; `GET /api/manager/employees/:id/pin` with a manager
+  session returns the PIN, and with an employee session, a device
+  token, or no credential → 401. The `pinEnc` stored in `db.json` is
+  AES-256-GCM ciphertext (`iv.tag.data` hex, never the plaintext) and
+  the 64-hex-char key persists in `settings.pinKey`. Changing the PIN
+  updates the revealed value, the old PIN stops logging in and the
+  new one works (hash verification unchanged); no history entry for
+  the employee contains a PIN value; clearing the PIN clears hash +
+  `pinEnc` and the reveal then reports no PIN. On a seeded server, a
+  **legacy** employee (salted hash only, no `pinEnc`) reports
+  `pinViewable: false`, the reveal returns the not-viewable/legacy
+  state, the legacy PIN still logs in via the hash, and setting a
+  fresh PIN makes it viewable. Served `app.js` carries the **Show
+  PIN** wiring and the "PIN not viewable (set before this update)"
+  note.
+- **Manager report corrections:** a report filed by an employee (with
+  a photo on disk) cannot be edited or deleted with an employee
+  session or device token (401 — employees cannot correct their own
+  reports); edit with an unknown site or an empty title → 400
+  (validated before any mutation). A manager edit persists title,
+  body, and site (with the site's name), stamps `editedAt`, and is
+  history-logged as `report_edited` with field-level from→to. A
+  **Spanish** report edit replaces the canonical text **and** the
+  stored `titleEn`/`bodyEn` with the edited text (no stale
+  translation; `translationPending` cleared). Delete removes the
+  report from the manager list, writes a `report_deleted` history
+  entry whose snapshot holds the full record including the photo
+  file names, and deletes the photo file from disk; deleting again →
+  404. Served `app.js` carries the Reports-tab Edit/Delete controls
+  and the "Edited by manager" marker.
 - **Tag flow (guided quick punch), 17 checks:** string-level checks on
   the served `app.js` prove the wiring — the flow state + `armTagFlow`
   exist; a resolved `?tag=` arms the flow **once per tag per page

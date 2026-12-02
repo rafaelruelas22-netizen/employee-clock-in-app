@@ -153,7 +153,7 @@ const TRANSITIONS = {
 // field, and this default means a missing value never locks anyone out.
 const teamOf = (e) => (e && e.team === 'janitorial' ? 'janitorial' : 'gc');
 const isJanitorial = (e) => teamOf(e) === 'janitorial';
-const pubEmployee = (e) => ({ id: e.id, name: e.name, role: e.role || '', team: teamOf(e), active: e.active, hasPin: !!e.pinHash, lang: e.lang || 'en' });
+const pubEmployee = (e) => ({ id: e.id, name: e.name, role: e.role || '', team: teamOf(e), active: e.active, hasPin: !!e.pinHash, pinViewable: !!e.pinEnc, lang: e.lang || 'en' });
 // Employee-facing view of an employee record (bind, PIN login/session,
 // /api/me). The team name/value NEVER leaves through here: employees
 // see no team names and no team options. The client only learns whether
@@ -360,6 +360,39 @@ function monitorKey() {
 }
 monitorKey(); // generate + persist on first start
 
+// ---------- viewable PINs (manager-only reveal) ----------
+// Login verification uses the salted hash exactly as before. When a
+// PIN is set, it is ALSO stored encrypted (pinEnc) so the manager
+// can read it back to an employee who forgot it: AES-256-GCM with a
+// key generated once and persisted in settings (same pattern as the
+// monitor key). The plaintext PIN never lands in db.json (only
+// ciphertext), logs, history entries, exports, or any payload except
+// the one manager reveal endpoint. PINs set before pinEnc existed
+// have none and are unrecoverable — the row says so, and setting a
+// fresh PIN makes it viewable.
+function pinKey() {
+  if (!db.settings.pinKey) {
+    db.settings.pinKey = crypto.randomBytes(32).toString('hex');
+    store.save();
+  }
+  return Buffer.from(db.settings.pinKey, 'hex');
+}
+function encryptPin(pin) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', pinKey(), iv);
+  const data = Buffer.concat([cipher.update(String(pin), 'utf8'), cipher.final()]);
+  return [iv.toString('hex'), cipher.getAuthTag().toString('hex'), data.toString('hex')].join('.');
+}
+function decryptPin(enc) {
+  try {
+    const [iv, tag, data] = String(enc || '').split('.');
+    if (!iv || !tag || !data) return null;
+    const decipher = crypto.createDecipheriv('aes-256-gcm', pinKey(), Buffer.from(iv, 'hex'));
+    decipher.setAuthTag(Buffer.from(tag, 'hex'));
+    return Buffer.concat([decipher.update(Buffer.from(data, 'hex')), decipher.final()]).toString('utf8');
+  } catch { return null; }
+}
+
 // Resolve an NFC tag string to its site: exact tagId match first, then
 // a case-insensitive one (in-page scan serials don't always arrive in
 // the stored tag's casing). Used by /api/resolve-tag and /api/tag-tap.
@@ -423,7 +456,7 @@ const pubReport = (r) => ({
   lang: r.lang || 'en', titleEn: r.titleEn || null, bodyEn: r.bodyEn || null,
   translationPending: !!r.translationPending,
   photoUrls: (r.photoFiles || []).map(photoUrl), status: r.status,
-  createdAt: r.createdAt, reviewedAt: r.reviewedAt || null,
+  createdAt: r.createdAt, reviewedAt: r.reviewedAt || null, editedAt: r.editedAt || null,
 });
 
 function sessionsFor(woId) {
@@ -1446,33 +1479,59 @@ async function handle(req, res) {
       store.save();
       return ok(res, { workweekStart: w });
     }
-    // ----- field work profile + field sessions -----
-    // The field profile is the manager's OWN employee record (one
-    // record for both modes): when he works in the field through the
-    // Work as GC / Work as Janitor tabs, his punches, reports, job
-    // time and hours land on this single record — never split.
-    if (p === '/api/manager/field-profile' && method === 'GET') {
+    // ----- field work: always the manager's OWN profile -----
+    // Field work runs under Rafael's own name, tied to his manager
+    // identity — never through another employee's record, and there
+    // is no way to pick one. His field record is a single employee
+    // record (both modes land on it — punches, reports, job time and
+    // hours, never split), stored as settings.fieldEmployeeId and
+    // AUTO-CREATED on the GC team the first time he enters a field
+    // tab. settings.fieldName is the name on it (default "Rafael").
+    const fieldName = () => String(db.settings.fieldName || '').trim() || 'Rafael';
+    // A record counts as HIS OWN when it was created as a field
+    // profile (stamped fieldSelf) or it carries his field name. A
+    // record matching neither that the pointer sits on is someone
+    // else's (possible from the brief window a picker existed) —
+    // field work must never run through it.
+    const isOwnFieldRecord = (e) => !!e && (e.fieldSelf === true || e.name === fieldName());
+    const createOwnFieldRecord = () => {
+      const emp = { id: store.id(), name: fieldName(), role: '', team: 'gc', active: true, lang: 'en', pinHash: null, linkToken: newToken(), deviceTokens: [], fieldSelf: true };
+      db.employees.push(emp);
+      db.settings.fieldEmployeeId = emp.id;
+      return emp;
+    };
+    // The record field sessions run as: his own — auto-created when
+    // the pointer is unset, and re-created as his own (the other
+    // record left untouched as a normal employee) when the pointer
+    // sits on someone else's record.
+    const ownFieldRecord = () => {
       const emp = db.employees.find((e) => e.id === db.settings.fieldEmployeeId) || null;
-      return ok(res, {
-        fieldEmployee: emp ? pubEmployee(emp) : null,
-        employees: db.employees.filter((e) => e.active).map(pubEmployee),
-      });
+      if (isOwnFieldRecord(emp)) { emp.fieldSelf = true; if (!emp.active) emp.active = true; return emp; }
+      return createOwnFieldRecord();
+    };
+    const fieldProfilePayload = () => {
+      const emp = db.employees.find((e) => e.id === db.settings.fieldEmployeeId) || null;
+      return { fieldEmployee: emp ? pubEmployee(emp) : null, ownProfile: isOwnFieldRecord(emp), fieldName: fieldName() };
+    };
+    if (p === '/api/manager/field-profile' && method === 'GET') {
+      return ok(res, fieldProfilePayload());
     }
     if (p === '/api/manager/field-profile' && method === 'POST') {
-      let emp = null;
-      if (b.employeeId) {
-        emp = db.employees.find((e) => e.id === Number(b.employeeId) && e.active) || null;
-        if (!emp) return err(res, 400, 'Pick one of your active employees.');
-      } else if (b.name && String(b.name).trim()) {
-        // Created on the GC team so work orders can work in GC mode.
-        emp = { id: store.id(), name: String(b.name).trim(), role: '', team: 'gc', active: true, lang: 'en', pinHash: null, linkToken: newToken(), deviceTokens: [] };
-        db.employees.push(emp);
-      } else {
-        return err(res, 400, 'Pick an existing employee, or type a name to create your field profile.');
+      if (b.employeeId) return err(res, 400, 'Field work always runs under your own name — picking another employee is not an option.');
+      const cur = db.employees.find((e) => e.id === db.settings.fieldEmployeeId) || null;
+      const own = isOwnFieldRecord(cur);
+      if (own) cur.fieldSelf = true; // pin the identity down for good
+      if (b.name !== undefined) {
+        const nm = String(b.name || '').trim();
+        if (!nm) return err(res, 400, 'Your field name cannot be empty.');
+        db.settings.fieldName = nm;
+        if (own) cur.name = nm; // rename HIS record only — never someone else's
       }
-      db.settings.fieldEmployeeId = emp.id;
+      // "Switch to my own profile": abandon someone else's record as
+      // the field pointer and create his own fresh GC record.
+      if (b.switchToOwn && !own) createOwnFieldRecord();
       store.save();
-      return ok(res, { fieldEmployee: pubEmployee(emp) });
+      return ok(res, fieldProfilePayload());
     }
     // Mint a field-work session: a NORMAL employee session (emp=
     // cookie, same store as PIN-login sessions) bound to the field
@@ -1483,8 +1542,9 @@ async function handle(req, res) {
     // a janitor-mode field session exactly like a Janitorial employee).
     if (p === '/api/manager/field-session' && method === 'POST') {
       if (!['gc', 'janitor'].includes(b.mode)) return err(res, 400, 'Mode must be "gc" or "janitor".');
-      const emp = db.employees.find((e) => e.id === db.settings.fieldEmployeeId && e.active);
-      if (!emp) return send(res, 400, { error: 'Set your field work profile first (Manager → Setup → Field work profile).', code: 'no_field_profile' });
+      // His own record — auto-created on first entry (never a 400,
+      // never someone else's record).
+      const emp = ownFieldRecord();
       const tok = newToken();
       employeeSessions.set(tok, { employeeId: emp.id, expiresAt: Date.now() + 12 * 3600000, fieldMode: b.mode });
       logHistory({ ...mgrActor, entityType: 'manager', entityId: emp.id, entityTitle: emp.name, action: 'field_session_started', changes: { mode: { from: null, to: b.mode } } });
@@ -1496,14 +1556,23 @@ async function handle(req, res) {
     if (p === '/api/manager/employees' && method === 'POST') {
       if (!b.name) return err(res, 400, 'Name is required.');
       if (b.team !== undefined && !['gc', 'janitorial'].includes(b.team)) return err(res, 400, 'Team must be "gc" or "janitorial".');
-      const e = { id: store.id(), name: String(b.name), role: String(b.role || ''), team: b.team || 'gc', active: true, lang: 'en', pinHash: b.pin ? hashSecret(String(b.pin)) : null, linkToken: newToken(), deviceTokens: [] };
+      const e = { id: store.id(), name: String(b.name), role: String(b.role || ''), team: b.team || 'gc', active: true, lang: 'en', pinHash: b.pin ? hashSecret(String(b.pin)) : null, pinEnc: b.pin ? encryptPin(String(b.pin)) : null, linkToken: newToken(), deviceTokens: [] };
       db.employees.push(e); store.save(); return ok(res, { employee: pubEmployee(e) });
     }
-    const empMatch = p.match(/^\/api\/manager\/employees\/(\d+)(\/link|\/link\/reset|\/active)?$/);
+    const empMatch = p.match(/^\/api\/manager\/employees\/(\d+)(\/link|\/link\/reset|\/active|\/pin)?$/);
     if (empMatch) {
       const e = db.employees.find((x) => x.id === Number(empMatch[1]));
       if (!e) return err(res, 404, 'No such employee.');
       const sub = empMatch[2];
+      // PIN reveal — the ONLY place a plaintext PIN ever leaves the
+      // server, and this whole section is behind the manager session.
+      // Legacy PINs (hash only, set before pinEnc) are unrecoverable.
+      if (sub === '/pin' && method === 'GET') {
+        if (!e.pinHash) return ok(res, { hasPin: false, pin: null, viewable: false });
+        const pin = e.pinEnc ? decryptPin(e.pinEnc) : null;
+        if (pin === null) return ok(res, { hasPin: true, pin: null, viewable: false, legacy: true });
+        return ok(res, { hasPin: true, pin, viewable: true });
+      }
       if (sub === '/link' && method === 'GET') {
         if (!e.linkToken) { e.linkToken = newToken(); store.save(); }
         return ok(res, { link: `${baseUrl(req)}/?me=${e.linkToken}` });
@@ -1518,7 +1587,8 @@ async function handle(req, res) {
           e.team = b.team; // takes effect on the employee's next request
         }
         if (b.active !== undefined) e.active = !!b.active;
-        if (b.clearPin) e.pinHash = null; else if (b.pin) e.pinHash = hashSecret(String(b.pin));
+        if (b.clearPin) { e.pinHash = null; e.pinEnc = null; }
+        else if (b.pin) { e.pinHash = hashSecret(String(b.pin)); e.pinEnc = encryptPin(String(b.pin)); }
         store.save(); return ok(res, { employee: pubEmployee(e) });
       }
     }
@@ -1679,6 +1749,54 @@ async function handle(req, res) {
       logHistory({ ...mgrActor, entityType: 'report', entityId: r.id, entityTitle: r.title, action: 'report_reviewed', changes: { status: { from: fromStatus, to: 'reviewed' } } });
       store.save();
       return ok(res, { report: pubReport(r) });
+    }
+    // Manager report corrections: edit the content (title / details /
+    // site) or delete the report outright. Employees can never do
+    // either to their own reports — these routes are manager-only.
+    const repEdit = p.match(/^\/api\/manager\/reports\/(\d+)$/);
+    if (repEdit && method === 'PUT') {
+      const r = db.reports.find((x) => x.id === Number(repEdit[1]));
+      if (!r) return err(res, 404, 'No such report.');
+      // Validate everything before touching the record.
+      let newTitle, newBody, newSite;
+      if (b.title !== undefined) {
+        newTitle = String(b.title).trim();
+        if (!newTitle) return err(res, 400, 'Give the report a title.');
+      }
+      if (b.body !== undefined) newBody = String(b.body);
+      if (b.siteId !== undefined) {
+        newSite = db.sites.find((s) => s.id === Number(b.siteId) && s.active);
+        if (!newSite) return err(res, 400, 'That site does not exist (or is inactive).');
+      }
+      const changes = {};
+      if (newTitle !== undefined && newTitle !== r.title) { changes.title = { from: r.title, to: newTitle }; r.title = newTitle; }
+      if (newBody !== undefined && newBody !== r.body) { changes.body = { from: r.body, to: newBody }; r.body = newBody; }
+      if (newSite && newSite.id !== r.siteId) { changes.siteId = { from: r.siteId, to: newSite.id }; r.siteId = newSite.id; r.siteName = newSite.name; }
+      if (Object.keys(changes).length) {
+        // The manager's edited text becomes the canonical text. For
+        // a Spanish report, the stored English translation is
+        // replaced with the same edited text, so no stale
+        // translation survives and every view shows the correction.
+        if (r.lang === 'es') {
+          if (changes.title) r.titleEn = r.title;
+          if (changes.body) r.bodyEn = r.body;
+        }
+        r.translationPending = false;
+        r.editedAt = Date.now();
+        logHistory({ ...mgrActor, entityType: 'report', entityId: r.id, entityTitle: r.title, action: 'report_edited', changes });
+        store.save();
+      }
+      return ok(res, { report: pubReport(r) });
+    }
+    if (repEdit && method === 'DELETE') {
+      const r = db.reports.find((x) => x.id === Number(repEdit[1]));
+      if (!r) return err(res, 404, 'No such report.');
+      const snap = { ...r, photoFiles: [...(r.photoFiles || [])] };
+      for (const f of (r.photoFiles || [])) { try { fs.unlinkSync(path.join(store.photosDir, f)); } catch {} }
+      db.reports = db.reports.filter((x) => x.id !== r.id);
+      logHistory({ ...mgrActor, entityType: 'report', entityId: r.id, entityTitle: r.title, action: 'report_deleted', snapshot: snap });
+      store.save();
+      return ok(res, { deleted: r.id });
     }
     // ----- Muse monitoring (key is manager-only) -----
     if (p === '/api/manager/monitor' && method === 'GET') {

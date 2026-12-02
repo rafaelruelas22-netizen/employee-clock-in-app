@@ -1547,27 +1547,36 @@ async function main() {
       check('...and the fresh tap authorizes the clock-in', r2.status === 200, JSON.stringify(r2.data));
     } finally { child2.kill(); }
 
-    console.log('\n— Field work modes (manager works as an employee) —');
-    // No profile yet: the profile reads null and minting is refused.
+    console.log('\n— Field work modes (manager works as an employee, always his own name) —');
+    // No profile yet: reads null, with his default field name, and
+    // the payload carries NO employee list (there is no picker).
     r = await req('/api/manager/field-profile', { cookie: mc });
-    check('field profile starts unset', r.status === 200 && r.data.fieldEmployee === null, JSON.stringify(r.data));
-    r = await req('/api/manager/field-session', { method: 'POST', cookie: mc, body: { mode: 'gc' } });
-    check('field-session without a profile → 400 no_field_profile', r.status === 400 && r.data.code === 'no_field_profile', JSON.stringify(r.data));
+    check('field profile starts unset with the default name Rafael', r.status === 200 && r.data.fieldEmployee === null && r.data.fieldName === 'Rafael' && r.data.ownProfile === false, JSON.stringify(r.data));
+    check('field-profile payload carries NO employee list (no picker data)', !('employees' in r.data), JSON.stringify(Object.keys(r.data)));
     r = await req('/api/manager/field-session', { method: 'POST', body: { mode: 'gc' } });
     check('field-session without manager login → 401', r.status === 401);
     r = await req('/api/manager/field-session', { method: 'POST', cookie: empCookie, body: { mode: 'gc' } });
     check('field-session with an EMPLOYEE credential → 401 (manager only)', r.status === 401);
-    r = await req('/api/manager/field-profile', { method: 'POST', cookie: mc, body: {} });
-    check('field-profile with neither employeeId nor name → 400', r.status === 400);
-    // Create the profile on the spot (lands on the GC team).
-    r = await req('/api/manager/field-profile', { method: 'POST', cookie: mc, body: { name: 'Rafael Field' } });
-    const fieldEmp = r.data.fieldEmployee;
-    check('field profile created on the GC team', r.status === 200 && !!fieldEmp && fieldEmp.team === 'gc' && fieldEmp.name === 'Rafael Field', JSON.stringify(r.data));
+    // Picking someone else's record is refused and changes nothing.
+    r = await req('/api/manager/field-profile', { method: 'POST', cookie: mc, body: { employeeId: gcEmp.id } });
+    check('field-profile with an employeeId (picking someone else) → 400', r.status === 400, JSON.stringify(r.data));
     r = await req('/api/manager/field-profile', { cookie: mc });
-    check('field profile persists in settings', r.status === 200 && r.data.fieldEmployee.id === fieldEmp.id);
-    // Mint a GC-mode field session.
+    check('…and the profile is still unset afterwards', r.status === 200 && r.data.fieldEmployee === null);
     r = await req('/api/manager/field-session', { method: 'POST', cookie: mc, body: { mode: 'bogus' } });
     check('field-session with a bad mode → 400', r.status === 400);
+    // First entry AUTO-CREATES his own record — named Rafael, GC
+    // team, exactly one new employee — and mints the session at once.
+    const empCountBefore = (await req('/api/manager/employees', { cookie: mc })).data.employees.length;
+    r = await req('/api/manager/field-session', { method: 'POST', cookie: mc, body: { mode: 'gc' } });
+    const firstFieldCookie = (r.headers.get('set-cookie') || '').split(';')[0];
+    check('first field entry auto-creates his profile and mints (no setup step, no 400)', r.status === 200 && firstFieldCookie.startsWith('emp=') && r.data.mode === 'gc' && r.data.employee.fieldMode === 'gc' && r.data.employee.canWorkOrders === true, JSON.stringify(r.data));
+    r = await req('/api/manager/field-profile', { cookie: mc });
+    const fieldEmp = r.data.fieldEmployee;
+    check('auto-created profile is his own GC record named Rafael', r.status === 200 && !!fieldEmp && fieldEmp.name === 'Rafael' && fieldEmp.team === 'gc' && r.data.ownProfile === true, JSON.stringify(r.data));
+    const empCountAfter = (await req('/api/manager/employees', { cookie: mc })).data.employees.length;
+    check('auto-create added exactly one employee', empCountAfter === empCountBefore + 1, empCountBefore + ' → ' + empCountAfter);
+    await req('/api/employee/logout', { method: 'POST', cookie: firstFieldCookie });
+    // Mint a GC-mode field session.
     r = await req('/api/manager/field-session', { method: 'POST', cookie: mc, body: { mode: 'gc' } });
     const fieldCookie = (r.headers.get('set-cookie') || '').split(';')[0];
     check('GC field session minted (emp= cookie, mode in payload)', r.status === 200 && fieldCookie.startsWith('emp=') && r.data.mode === 'gc' && r.data.employee.fieldMode === 'gc' && r.data.employee.canWorkOrders === true, JSON.stringify(r.data));
@@ -1604,7 +1613,7 @@ async function main() {
     r = await req(`/api/me/work-orders/${fieldWo.id}/job-out`, { method: 'POST', cookie: fieldCookie, body: {} });
     check('GC field session job-out works', r.status === 200 && !!r.data.session.endAt);
     r = await req(`/api/me/work-orders/${fieldWo.id}/complete`, { method: 'POST', cookie: fieldCookie, body: { note: 'Done it myself in the field.' } });
-    check('GC field session can complete the WO via Mark completed', r.status === 200 && r.data.workOrder.status === 'completed' && r.data.workOrder.completedBy === 'Rafael Field', JSON.stringify(r.data));
+    check('GC field session can complete the WO via Mark completed', r.status === 200 && r.data.workOrder.status === 'completed' && r.data.workOrder.completedBy === 'Rafael', JSON.stringify(r.data));
     // Janitor mode: a SECOND session for the same record — WOs are
     // blocked exactly like a Janitorial employee, punches/reports work,
     // and everything lands on the same single record.
@@ -1639,28 +1648,197 @@ async function main() {
     check('field logout succeeds', r.status === 200);
     r = await req('/api/me', { cookie: janFieldCookie });
     check('after exit the field session is dead', r.status === 401);
-    // Picking an existing JANITORIAL employee as the profile: the pick
-    // works, but the server team rule still blocks work orders for that
-    // record even in GC mode (the client shows the warning).
-    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Janitor Profile Pick', team: 'janitorial' } });
-    const janPick = r.data.employee;
-    r = await req('/api/manager/field-profile', { method: 'POST', cookie: mc, body: { employeeId: janPick.id } });
-    check('field profile can be switched to an existing employee', r.status === 200 && r.data.fieldEmployee.id === janPick.id && r.data.fieldEmployee.team === 'janitorial');
+    // His field name is editable by him only — saving it renames HIS
+    // record (same id), and an empty name is refused.
+    r = await req('/api/manager/field-profile', { method: 'POST', cookie: mc, body: { name: 'Rafael Ruelas' } });
+    check('saving his field name renames his own record', r.status === 200 && r.data.fieldEmployee.id === fieldEmp.id && r.data.fieldEmployee.name === 'Rafael Ruelas' && r.data.fieldName === 'Rafael Ruelas' && r.data.ownProfile === true, JSON.stringify(r.data));
+    r = await req('/api/manager/field-profile', { method: 'POST', cookie: mc, body: { name: 'Rafael' } });
+    check('…and renaming back restores Rafael on the same record', r.status === 200 && r.data.fieldEmployee.id === fieldEmp.id && r.data.fieldEmployee.name === 'Rafael');
+    r = await req('/api/manager/field-profile', { method: 'POST', cookie: mc, body: { name: '   ' } });
+    check('an empty field name → 400', r.status === 400);
+    // Repeated entries in both modes never duplicate his record.
+    r = await req('/api/manager/field-session', { method: 'POST', cookie: mc, body: { mode: 'janitor' } });
+    check('re-entering in janitor mode reuses the same record', r.status === 200 && r.data.employee.id === fieldEmp.id, JSON.stringify(r.data));
+    await req('/api/employee/logout', { method: 'POST', cookie: (r.headers.get('set-cookie') || '').split(';')[0] });
     r = await req('/api/manager/field-session', { method: 'POST', cookie: mc, body: { mode: 'gc' } });
-    const janPickCookie = (r.headers.get('set-cookie') || '').split(';')[0];
-    check('GC-mode session for a janitorial record still mints', r.status === 200 && janPickCookie.startsWith('emp='));
-    r = await req('/api/me/work-orders', { cookie: janPickCookie });
-    check('…but its WO list stays empty (team rule beats mode for the record)', r.status === 200 && r.data.workOrders.length === 0);
-    r = await req(`/api/me/work-orders/${fieldWo.id}/job-in`, { method: 'POST', cookie: janPickCookie, body: {} });
-    check('…and WO actions stay 403 for that record', r.status === 403);
-    await req('/api/employee/logout', { method: 'POST', cookie: janPickCookie });
-    r = await req('/api/manager/field-profile', { method: 'POST', cookie: mc, body: { employeeId: fieldEmp.id } });
-    check('field profile restored to the GC record', r.status === 200 && r.data.fieldEmployee.id === fieldEmp.id);
+    check('re-entering in GC mode reuses the same record', r.status === 200 && r.data.employee.id === fieldEmp.id);
+    await req('/api/employee/logout', { method: 'POST', cookie: (r.headers.get('set-cookie') || '').split(';')[0] });
+    const rafaelRecords = (await req('/api/manager/employees', { cookie: mc })).data.employees.filter((e) => e.name === 'Rafael');
+    check('exactly one Rafael record after repeated entries in both modes', rafaelRecords.length === 1 && rafaelRecords[0].id === fieldEmp.id, JSON.stringify(rafaelRecords.map((e) => e.id)));
+
+    // Legacy state, on seeded servers: the field pointer sits on
+    // SOMEONE ELSE's record (possible from the brief window a picker
+    // existed). Field work must never run as that person.
+    const seededFieldServer = async (port, employees, settings) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clockin-fieldseed-'));
+      fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify({
+        nextId: 100, seq: 0, managerPasswordHash: null,
+        employees,
+        customers: [], sites: [], punches: [], shifts: [], attempts: [], reports: [], workOrders: [], jobSessions: [], receipts: [], woPhotos: [], drafts: [], history: [], tagTaps: [],
+        settings,
+      }));
+      const childS = spawn('node', [path.join(__dirname, '..', 'server.js')], {
+        env: { ...process.env, PORT: String(port), DATA_DIR: dir, MANAGER_PASSWORD: 'legacy-pass', APP_TIMEZONE: 'America/Los_Angeles', PUBLIC_BASE_URL: `http://127.0.0.1:${port}`, NTFY_BASE_URL: NTFY_BASE, TRANSLATE_BASE_URL: TRANSLATE_BASE },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      childS.stderr.on('data', (d) => process.stderr.write('[seeded] ' + d));
+      let upS = false;
+      for (let i = 0; i < 50 && !upS; i++) { try { const rr = await fetch(`http://127.0.0.1:${port}/api/config`); upS = rr.ok; } catch { await new Promise((r) => setTimeout(r, 200)); } }
+      const sreq = async (pathname, opts = {}) => {
+        const headers = { 'Content-Type': 'application/json' };
+        if (opts.cookie) headers.Cookie = opts.cookie;
+        if (opts.device) headers.Authorization = 'Device ' + opts.device;
+        const rr = await fetch(`http://127.0.0.1:${port}` + pathname, { method: opts.method || 'GET', headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
+        const text = await rr.text(); let data; try { data = JSON.parse(text); } catch { data = text; }
+        return { status: rr.status, data, headers: rr.headers };
+      };
+      const login = await sreq('/api/manager/login', { method: 'POST', body: { password: 'legacy-pass' } });
+      return { childS, sreq, upS, sCookie: (login.headers.get('set-cookie') || '').split(';')[0] };
+    };
+    const legacyEmps = [
+      { id: 7, name: 'Other Person', role: '', team: 'gc', active: true, pinHash: null, linkToken: 'x7', deviceTokens: [], lang: 'en' },
+      { id: 8, name: 'Crew Member', role: '', team: 'janitorial', active: true, pinHash: null, linkToken: 'x8', deviceTokens: [], lang: 'en' },
+    ];
+    // Scenario A — the Setup card path: notice state, saving a name
+    // does NOT rename the other person, Switch creates his own.
+    {
+      const { childS, sreq, sCookie, upS } = await seededFieldServer(18745, legacyEmps, { fieldEmployeeId: 7 });
+      try {
+        check('legacy server A started and manager login works', upS && sCookie.startsWith('mgr='));
+        let sr = await sreq('/api/manager/field-profile', { cookie: sCookie });
+        check('legacy pointer: profile shows the OTHER person, ownProfile false', sr.status === 200 && sr.data.fieldEmployee && sr.data.fieldEmployee.name === 'Other Person' && sr.data.ownProfile === false && sr.data.fieldName === 'Rafael', JSON.stringify(sr.data));
+        sr = await sreq('/api/manager/field-profile', { method: 'POST', cookie: sCookie, body: { name: 'Rafael' } });
+        check('saving his name does NOT rename the other person or steal the pointer', sr.status === 200 && sr.data.fieldEmployee.name === 'Other Person' && sr.data.ownProfile === false, JSON.stringify(sr.data));
+        sr = await sreq('/api/manager/field-profile', { method: 'POST', cookie: sCookie, body: { switchToOwn: true } });
+        check('Switch to my own profile creates his own GC record named Rafael', sr.status === 200 && sr.data.ownProfile === true && sr.data.fieldEmployee.name === 'Rafael' && sr.data.fieldEmployee.team === 'gc' && sr.data.fieldEmployee.id !== 7, JSON.stringify(sr.data));
+        const rafaelId = sr.data.fieldEmployee.id;
+        sr = await sreq('/api/manager/employees', { cookie: sCookie });
+        const other = sr.data.employees.find((e) => e.id === 7);
+        check('the other record is untouched (still a normal employee)', !!other && other.name === 'Other Person' && other.team === 'gc' && sr.data.employees.filter((e) => e.name === 'Rafael').length === 1, JSON.stringify(sr.data.employees.map((e) => e.name)));
+        sr = await sreq('/api/manager/field-session', { method: 'POST', cookie: sCookie, body: { mode: 'janitor' } });
+        check('after switching, janitor mode acts as Rafael (not the other person)', sr.status === 200 && sr.data.employee.id === rafaelId && sr.data.employee.canWorkOrders === false, JSON.stringify(sr.data));
+      } finally { childS.kill(); }
+    }
+    // Scenario B — direct entry protection: with the pointer still on
+    // the other person, entering a field tab auto-creates HIS record
+    // instead of ever minting a session as the other person.
+    {
+      const { childS, sreq, sCookie, upS } = await seededFieldServer(18746, legacyEmps, { fieldEmployeeId: 7 });
+      try {
+        check('legacy server B started', upS && sCookie.startsWith('mgr='));
+        let sr = await sreq('/api/manager/field-session', { method: 'POST', cookie: sCookie, body: { mode: 'gc' } });
+        check('direct field entry with the pointer on someone else mints as Rafael, never as them', sr.status === 200 && sr.data.employee.name === 'Rafael' && sr.data.employee.id !== 7 && sr.data.employee.fieldMode === 'gc', JSON.stringify(sr.data));
+        sr = await sreq('/api/manager/field-profile', { cookie: sCookie });
+        check('…and the pointer now sits on his own record', sr.status === 200 && sr.data.ownProfile === true && sr.data.fieldEmployee.name === 'Rafael');
+        sr = await sreq('/api/manager/employees', { cookie: sCookie });
+        check('the other record is still intact on server B', sr.data.employees.some((e) => e.id === 7 && e.name === 'Other Person') && sr.data.employees.filter((e) => e.name === 'Rafael').length === 1);
+      } finally { childS.kill(); }
+    }
     // Served frontend carries the field-work UI.
     const appJsField = await (await fetch(BASE + '/app.js')).text();
     check('app.js: manager tab bar has Work as GC + Work as Janitor before Setup', appJsField.includes("fieldgc: 'Work as GC'") && appJsField.includes("fieldjanitor: 'Work as Janitor'") && appJsField.indexOf("'fieldgc'") < appJsField.indexOf("'setup'"));
     check('app.js: field tabs mint sessions and render the employee UI with a mode banner + exit', appJsField.includes('/api/manager/field-session') && appJsField.includes('/api/manager/field-profile') && appJsField.includes('id="exitField"') && appJsField.includes('Field work'));
+    check('app.js: field UI has NO employee picker anywhere', !appJsField.includes('fpPick') && !appJsField.includes('fpUse') && !appJsField.includes('fpCreate') && !appJsField.includes('Work as an existing employee') && !appJsField.includes('Set up your field work profile'));
+    check('app.js: Setup field card is his own name only (Your field name + Switch to my own profile)', appJsField.includes('Your field name') && appJsField.includes('id="fpName"') && appJsField.includes('Switch to my own profile') && appJsField.includes('fpSwitch'));
     check('app.js: no read-only preview endpoint remains', !appJsField.includes('/api/manager/preview'));
+
+    console.log('\n— Viewable PINs (manager reveal) —');
+    r = await req('/api/manager/employees', { method: 'POST', cookie: mc, body: { name: 'Pin Paula', pin: '2468', team: 'gc' } });
+    const pinPaula = r.data.employee;
+    check('employee created with a PIN reports pinViewable true', r.status === 200 && pinPaula.hasPin === true && pinPaula.pinViewable === true, JSON.stringify(pinPaula));
+    check('employee payloads never carry pinEnc or a pin value', !('pinEnc' in pinPaula) && !('pin' in pinPaula) && !JSON.stringify(pinPaula).includes('2468'), JSON.stringify(pinPaula));
+    r = await req(`/api/manager/employees/${pinPaula.id}/pin`, { cookie: mc });
+    check('manager reveal returns the PIN', r.status === 200 && r.data.viewable === true && r.data.pin === '2468', JSON.stringify(r.data));
+    r = await req(`/api/manager/employees/${pinPaula.id}/pin`, { cookie: empCookie });
+    check('reveal with an EMPLOYEE session → 401', r.status === 401);
+    r = await req(`/api/manager/employees/${pinPaula.id}/pin`, { device: gcDevice });
+    check('reveal with a device token → 401', r.status === 401);
+    r = await req(`/api/manager/employees/${pinPaula.id}/pin`);
+    check('reveal with no credential → 401', r.status === 401);
+    const diskDb = JSON.parse(fs.readFileSync(path.join(dataDir, 'db.json'), 'utf8'));
+    const diskEmp = diskDb.employees.find((e) => e.id === pinPaula.id);
+    check('pinEnc in db.json is ciphertext (iv.tag.data hex), never the plaintext PIN', !!diskEmp && typeof diskEmp.pinEnc === 'string' && diskEmp.pinEnc.split('.').length === 3 && diskEmp.pinEnc !== '2468' && !('pin' in diskEmp), JSON.stringify(diskEmp && diskEmp.pinEnc));
+    check('the PIN encryption key persisted in settings (64 hex chars)', typeof diskDb.settings.pinKey === 'string' && diskDb.settings.pinKey.length === 64);
+    r = await req(`/api/manager/employees/${pinPaula.id}`, { method: 'PUT', cookie: mc, body: { pin: '1357' } });
+    check('PIN change succeeds', r.status === 200 && r.data.employee.hasPin === true && r.data.employee.pinViewable === true);
+    r = await req(`/api/manager/employees/${pinPaula.id}/pin`, { cookie: mc });
+    check('reveal after the change returns the NEW PIN', r.status === 200 && r.data.pin === '1357', JSON.stringify(r.data));
+    r = await req('/api/employee/login', { method: 'POST', body: { name: 'Pin Paula', pin: '2468' } });
+    check('the OLD PIN no longer logs in', r.status === 401);
+    r = await req('/api/employee/login', { method: 'POST', body: { name: 'Pin Paula', pin: '1357' } });
+    check('the NEW PIN logs in (hash verification unchanged)', r.status === 200);
+    const histAll = (await req('/api/manager/history', { cookie: mc })).data.history;
+    const pinHist = histAll.filter((h) => h.entityId === pinPaula.id || String(h.entityTitle || '').includes('Pin Paula'));
+    check('no history entry for the employee contains a PIN value', !JSON.stringify(pinHist).includes('1357') && !JSON.stringify(pinHist).includes('2468'), JSON.stringify(pinHist).slice(0, 200));
+    r = await req(`/api/manager/employees/${pinPaula.id}`, { method: 'PUT', cookie: mc, body: { clearPin: true } });
+    check('clearing the PIN clears the hash and pinEnc', r.status === 200 && r.data.employee.hasPin === false && r.data.employee.pinViewable === false);
+    r = await req(`/api/manager/employees/${pinPaula.id}/pin`, { cookie: mc });
+    check('reveal after clearing reports no PIN', r.status === 200 && r.data.hasPin === false && r.data.pin === null);
+    // Scenario C — a legacy PIN (hash only, set before pinEnc
+    // existed) is not viewable; setting a fresh PIN makes it so.
+    {
+      const legacyPinEmps = [{ id: 9, name: 'Legacy Pin', role: '', team: 'gc', active: true, pinHash: { salt: 'testsalt', hash: sha256('testsalt:9999') }, linkToken: 'x9', deviceTokens: [], lang: 'en' }];
+      const { childS, sreq, sCookie, upS } = await seededFieldServer(18747, legacyPinEmps, {});
+      try {
+        check('legacy-PIN server started', upS && sCookie.startsWith('mgr='));
+        let sr = await sreq('/api/manager/employees', { cookie: sCookie });
+        const lp = sr.data.employees.find((e) => e.id === 9);
+        check('legacy employee: hasPin true, pinViewable false', !!lp && lp.hasPin === true && lp.pinViewable === false, JSON.stringify(lp));
+        sr = await sreq('/api/manager/employees/9/pin', { cookie: sCookie });
+        check('legacy reveal → not viewable (hash only, unrecoverable)', sr.status === 200 && sr.data.hasPin === true && sr.data.viewable === false && sr.data.legacy === true && sr.data.pin === null, JSON.stringify(sr.data));
+        sr = await sreq('/api/employee/login', { method: 'POST', body: { name: 'Legacy Pin', pin: '9999' } });
+        check('legacy PIN still logs in via the hash', sr.status === 200, JSON.stringify(sr.data));
+        sr = await sreq('/api/manager/employees/9', { method: 'PUT', cookie: sCookie, body: { pin: '5555' } });
+        check('setting a fresh PIN on the legacy employee succeeds', sr.status === 200 && sr.data.employee.pinViewable === true);
+        sr = await sreq('/api/manager/employees/9/pin', { cookie: sCookie });
+        check('…and now the reveal returns the new PIN', sr.status === 200 && sr.data.viewable === true && sr.data.pin === '5555', JSON.stringify(sr.data));
+      } finally { childS.kill(); }
+    }
+    check('app.js: Crew rows carry the Show PIN reveal wiring + legacy note', appJsField.includes('data-showpin') && appJsField.includes("/pin')") && appJsField.includes('PIN not viewable (set before this update)'));
+
+    console.log('\n— Manager report corrections (edit / delete) —');
+    // An English report filed by the tech, with a photo.
+    r = await req('/api/reports', { method: 'POST', device: techDevice, body: { siteId: oakwood.id, title: 'Typo Titel', body: 'Details with a mistkae.', photos: [JPEG] } });
+    const repFix = r.data.report;
+    check('report to correct filed (with photo)', r.status === 200 && !!repFix && repFix.photoUrls.length === 1, JSON.stringify(r.data));
+    const repPhotoUrl = repFix.photoUrls[0];
+    const repPhotoPath = path.join(dataDir, 'photos', path.basename(repPhotoUrl));
+    check('report photo exists on disk before delete', fs.existsSync(repPhotoPath), repPhotoPath);
+    r = await req(`/api/manager/reports/${repFix.id}`, { method: 'PUT', cookie: empCookie, body: { title: 'Hacked' } });
+    check('report edit with an EMPLOYEE session → 401', r.status === 401);
+    r = await req(`/api/manager/reports/${repFix.id}`, { method: 'PUT', device: techDevice, body: { title: 'Hacked' } });
+    check('report edit with a device token → 401 (employees cannot edit their own reports)', r.status === 401);
+    r = await req(`/api/manager/reports/${repFix.id}`, { method: 'DELETE', device: techDevice });
+    check('report delete with a device token → 401', r.status === 401);
+    r = await req(`/api/manager/reports/${repFix.id}`, { method: 'PUT', cookie: mc, body: { title: 'Fixed Title', body: 'Corrected details.', siteId: 99999 } });
+    check('report edit with an unknown site → 400', r.status === 400, JSON.stringify(r.data));
+    r = await req(`/api/manager/reports/${repFix.id}`, { method: 'PUT', cookie: mc, body: { title: '  ', body: 'x' } });
+    check('report edit with an empty title → 400', r.status === 400);
+    r = await req(`/api/manager/reports/${repFix.id}`, { method: 'PUT', cookie: mc, body: { title: 'Fixed Title', body: 'Corrected details.', siteId: openSite.id } });
+    check('manager report edit persists (title, body, site) with the edited marker', r.status === 200 && r.data.report.title === 'Fixed Title' && r.data.report.body === 'Corrected details.' && r.data.report.siteId === openSite.id && r.data.report.siteName === openSite.name && !!r.data.report.editedAt, JSON.stringify(r.data));
+    const repHist = (await req('/api/manager/history', { cookie: mc })).data.history;
+    const repEditEntry = repHist.find((h) => h.action === 'report_edited' && h.entityId === repFix.id);
+    check('report_edited history-logged with field-level from→to', !!repEditEntry && repEditEntry.changes.title.from === 'Typo Titel' && repEditEntry.changes.title.to === 'Fixed Title' && repEditEntry.changes.body.from === 'Details with a mistkae.' && repEditEntry.changes.siteId.to === openSite.id, JSON.stringify(repEditEntry));
+    // A Spanish report: the manager reads titleEn/bodyEn. Editing must
+    // replace BOTH the canonical text and the stored translation.
+    r = await req('/api/reports', { method: 'POST', device: techDevice, body: { siteId: oakwood.id, title: 'Fuga de agua', body: 'Hay agua en el piso.', photos: [], lang: 'es' } });
+    const repEsFix = r.data.report;
+    check('Spanish report filed with a stored English translation', r.status === 200 && !!repEsFix && repEsFix.titleEn === 'EN(Fuga de agua)' && repEsFix.bodyEn === 'EN(Hay agua en el piso.)', JSON.stringify(repEsFix));
+    r = await req(`/api/manager/reports/${repEsFix.id}`, { method: 'PUT', cookie: mc, body: { title: 'Water leak — corrected', body: 'Water on the floor, mopped up.' } });
+    check('Spanish report edit: canonical text AND translation both become the edited text', r.status === 200 && r.data.report.title === 'Water leak — corrected' && r.data.report.titleEn === 'Water leak — corrected' && r.data.report.bodyEn === 'Water on the floor, mopped up.' && r.data.report.translationPending === false && !!r.data.report.editedAt, JSON.stringify(r.data.report));
+    // Delete: record gone, snapshot in history, photo file removed.
+    r = await req(`/api/manager/reports/${repFix.id}`, { method: 'DELETE', cookie: mc });
+    check('manager report delete succeeds', r.status === 200 && r.data.deleted === repFix.id, JSON.stringify(r.data));
+    r = await req('/api/manager/reports', { cookie: mc });
+    check('deleted report is gone from the manager list', r.status === 200 && !r.data.reports.some((x) => x.id === repFix.id));
+    const repHist2 = (await req('/api/manager/history', { cookie: mc })).data.history;
+    const repDelEntry = repHist2.find((h) => h.action === 'report_deleted' && h.entityId === repFix.id);
+    check('report_deleted history-logged with the full snapshot (incl. photo file names)', !!repDelEntry && !!repDelEntry.snapshot && repDelEntry.snapshot.title === 'Fixed Title' && Array.isArray(repDelEntry.snapshot.photoFiles) && repDelEntry.snapshot.photoFiles.length === 1, JSON.stringify(repDelEntry && repDelEntry.snapshot));
+    check('report photo file deleted from disk', !fs.existsSync(repPhotoPath), repPhotoPath);
+    r = await req(`/api/manager/reports/${repFix.id}`, { method: 'DELETE', cookie: mc });
+    check('deleting the same report again → 404', r.status === 404);
+    const appJsRep = await (await fetch(BASE + '/app.js')).text();
+    check('app.js: Reports tab has Edit + Delete + the Edited by manager marker', appJsRep.includes('data-editreport') && appJsRep.includes('data-delreport') && appJsRep.includes('Edited by manager') && appJsRep.includes('Save correction'));
 
     console.log('\n— Frontend serves —');
     const home = await fetch(BASE + '/');

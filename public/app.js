@@ -938,66 +938,76 @@ async function renderManager() {
   }).catch(() => {});
 }
 // ----- field work (manager works as an employee, under the real rules) -----
-// The warning shown when the chosen field profile sits on the
-// Janitorial team: the server's team rule still applies to the record,
-// so work orders stay blocked for it even in GC mode.
+// Field work ALWAYS runs under Rafael's own name — there is no way
+// to pick another employee's record. His field profile is created
+// automatically (GC team) the first time he opens a field tab.
+// The warning shown when HIS OWN record sits on the Janitorial
+// team: the server's team rule still applies to the record, so work
+// orders stay blocked for it even in GC mode.
 function fieldProfileWarning(emp) {
   return emp && emp.team === 'janitorial'
     ? `<p class="err">Heads up: ${esc(emp.name)} is on the Janitorial team — work orders will stay blocked for this record (even in GC mode) until you change its team in Setup → Crew.</p>` : '';
 }
-function fieldProfileFormHtml(employees, current) {
-  return `
-    ${employees.length ? `<label>Work as an existing employee</label>
-    <select id="fpPick">${employees.map((e) => `<option value="${e.id}" ${current && e.id === current.id ? 'selected' : ''}>${esc(e.name)} (${e.team === 'janitorial' ? 'Janitorial team' : 'GC team'})</option>`).join('')}</select>
-    <div id="fpWarn"></div>
-    <button id="fpUse">${current ? 'Save field profile' : 'Use this profile'}</button>` : '<p class="muted">No employees yet — create your field profile below.</p>'}
-    <h4>…or create a field profile</h4>
-    <label>Your name</label><input id="fpName" placeholder="e.g. Rafael">
-    <button id="fpCreate">Create & use</button> <span class="err" id="fpErr"></span>
-    <p class="muted">A created profile starts on the GC team so work orders work in GC mode.</p>`;
-}
-function bindFieldProfileForm(employees, onSaved) {
-  const pick = $('#fpPick');
-  if (pick) {
-    const warn = () => { $('#fpWarn').innerHTML = fieldProfileWarning(employees.find((x) => x.id === Number(pick.value))); };
-    pick.onchange = warn; warn();
-    $('#fpUse').onclick = async () => {
-      try { await api('/api/manager/field-profile', { method: 'POST', body: { employeeId: Number(pick.value) } }); toast('Field profile saved ✓'); onSaved(); }
-      catch (e) { $('#fpErr').textContent = e.message; }
-    };
+// The Setup → Field work profile card: his name, and nothing else.
+// If the field pointer somehow sits on someone else's record (from
+// the brief window a picker existed), show the notice + the one
+// button that switches field work back to his own profile.
+function fieldProfileCardHtml(fprof) {
+  const emp = fprof.fieldEmployee;
+  const nameForm = `
+    <label>Your field name</label>
+    <div class="row"><input id="fpName" value="${esc(emp && fprof.ownProfile ? emp.name : (fprof.fieldName || 'Rafael'))}"><button id="fpSave">Save</button></div>
+    <span class="err" id="fpErr"></span>`;
+  if (emp && !fprof.ownProfile) {
+    return `
+      <p class="err">Field work is currently set to <strong>${esc(emp.name)}</strong>'s record. Field work should only ever run under your own name.</p>
+      <button id="fpSwitch">Switch to my own profile</button>
+      ${nameForm}
+      <p class="muted">Switching creates your own field profile (GC team) under your field name and leaves ${esc(emp.name)}'s record untouched, as a normal employee.</p>`;
   }
-  $('#fpCreate').onclick = async () => {
-    try { await api('/api/manager/field-profile', { method: 'POST', body: { name: $('#fpName').value } }); toast('Field profile created ✓'); onSaved(); }
+  return `
+    <p class="muted">${emp
+      ? `Field work runs under your own name: <strong>${esc(emp.name)}</strong> <span class="pill">${emp.team === 'janitorial' ? 'Janitorial team' : 'GC team'}</span>. Your field punches, reports, job time and hours land on this record, under the normal rules (photo, GPS fence, tag tap) — not as manager overrides.`
+      : 'Field work runs under your own name. Your field profile (GC team) is created automatically the first time you open Work as GC or Work as Janitor.'}</p>
+    ${fieldProfileWarning(emp)}
+    ${nameForm}`;
+}
+function bindFieldProfileForm(fprof, onSaved) {
+  const save = async (extra) => {
+    try { await api('/api/manager/field-profile', { method: 'POST', body: { name: $('#fpName').value, ...extra } }); toast('Field profile saved ✓'); onSaved(); }
     catch (e) { $('#fpErr').textContent = e.message; }
   };
+  $('#fpSave').onclick = () => save({});
+  const sw = $('#fpSwitch');
+  if (sw) sw.onclick = () => save({ switchToOwn: true });
 }
 // Enter a field-work tab: mint (or reuse) a field session for the
 // chosen mode, then render the REAL employee UI inside the manager
-// body. With no profile yet, show the setup panel instead.
+// body. The first tap goes straight in — the server auto-creates
+// his own field profile if there isn't one yet.
 async function enterFieldTab(mode) {
   const body = $('#mgrBody');
   body.innerHTML = '<p class="muted">Loading…</p>';
   let prof;
   try { prof = await api('/api/manager/field-profile'); } catch (e) { body.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
-  if (!prof.fieldEmployee) {
-    body.innerHTML = `<div class="card"><h3>Set up your field work profile</h3>
-      <p>Field work runs through ONE employee record of your own: your punches, reports, job time and hours land on it, under the normal rules (photo, GPS fence, tag tap) — not as manager overrides. Overrides stay on the Board and Pay Period tabs, as before.</p>
-      ${fieldProfileFormHtml(prof.employees, null)}</div>`;
-    bindFieldProfileForm(prof.employees, () => enterFieldTab(mode));
-    return;
-  }
   // Reuse a live field session for the same profile + mode if one is
   // already minted (e.g. flipping between manager tabs and back).
+  // Only possible when his own profile already exists.
   let reuse = false;
-  try {
-    const s = await api('/api/employee/session');
-    reuse = !!(s.authed && s.employee && s.employee.id === prof.fieldEmployee.id && s.employee.fieldMode === mode);
-  } catch {}
+  if (prof.fieldEmployee && prof.ownProfile) {
+    try {
+      const s = await api('/api/employee/session');
+      reuse = !!(s.authed && s.employee && s.employee.id === prof.fieldEmployee.id && s.employee.fieldMode === mode);
+    } catch {}
+  }
   if (!reuse) {
     try { await api('/api/manager/field-session', { method: 'POST', body: { mode } }); }
     catch (e) { body.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+    // The mint may have just auto-created his profile — refresh so
+    // the team warning below reflects the real record.
+    try { prof = await api('/api/manager/field-profile'); } catch {}
   }
-  if (prof.fieldEmployee.team === 'janitorial') toast(`Heads up: ${prof.fieldEmployee.name} is on the Janitorial team — work orders stay blocked for this record (even in GC mode) until you change its team in Setup → Crew.`, 7000);
+  if (prof.fieldEmployee && prof.fieldEmployee.team === 'janitorial') toast(`Heads up: ${prof.fieldEmployee.name} is on the Janitorial team — work orders stay blocked for this record (even in GC mode) until you change its team in Setup → Crew.`, 7000);
   fieldMode = mode;
   sessionMode = true;
   empTab = 'clockin';
@@ -1195,23 +1205,41 @@ async function drawWorkOrders() {
 
 async function drawReports() {
   const body = $('#mgrBody');
-  const reps = await api('/api/manager/reports');
+  const [reps, sts] = await Promise.all([api('/api/manager/reports'), api('/api/manager/sites')]);
   mgrUnreviewed = reps.unreviewedCount || 0;
   const rbtn = app.querySelector('[data-tab="reports"]');
   if (rbtn) rbtn.textContent = reportsTabLabel();
   body.innerHTML = `
     <div class="card"><h3>Field reports ${reps.unreviewedCount ? `<span class="pill" style="background:#fdeec9;color:#8a6100">${reps.unreviewedCount} unreviewed</span>` : ''}</h3>
       ${reps.reports.length ? reps.reports.map((r) => `<div style="border-bottom:1px solid var(--line);padding:7px 0">
-        <strong>${esc(r.lang === 'es' && r.titleEn ? r.titleEn : r.title)}</strong> <span class="pill ${r.status}">${r.status}</span><br>
-        <span class="muted">${esc(r.employeeName)} · ${custPrefix(r.customerName)}${esc(r.siteName)} · ${fmtDT(r.createdAt)}${r.translationPending ? ' · translation pending' : ''}</span>
+        <strong>${esc(r.lang === 'es' && r.titleEn ? r.titleEn : r.title)}</strong> <span class="pill ${r.status}">${r.status}</span>${r.editedAt ? ' <span class="pill">Edited by manager</span>' : ''}<br>
+        <span class="muted">${esc(r.employeeName)} · ${custPrefix(r.customerName)}${esc(r.siteName)} · ${fmtDT(r.createdAt)}${r.translationPending ? ' · translation pending' : ''}${r.editedAt ? ` · corrected ${fmtDT(r.editedAt)}` : ''}</span>
         <div data-report-body="${r.id}">${esc(r.lang === 'es' && r.bodyEn ? r.bodyEn : r.body || '')}</div>
         ${r.lang === 'es' ? `<button class="small secondary" data-origreport="${r.id}">View original (Spanish)</button>` : ''}
         ${r.photoUrls && r.photoUrls.length ? `<div>${r.photoUrls.map((u) => `<img class="thumb" src="${u}" onclick="enlarge('${u}')">`).join('')}</div>` : ''}
-        ${r.status === 'submitted' ? `<div class="row"><button class="small" data-reviewreport="${r.id}">Mark reviewed</button></div>` : ''}
+        <div class="row"><button class="small secondary" data-editreport="${r.id}">Edit</button> <button class="small danger" data-delreport="${r.id}">Delete</button>${r.status === 'submitted' ? ` <button class="small" data-reviewreport="${r.id}">Mark reviewed</button>` : ''}</div>
+        <div id="repedit-${r.id}"></div>
       </div>`).join('') : '<p class="muted">No field reports yet.</p>'}
     </div>`;
   body.querySelectorAll('[data-reviewreport]').forEach((b) => { b.onclick = async () => {
     try { await api(`/api/manager/reports/${b.dataset.reviewreport}/review`, { method: 'POST' }); toast('Report reviewed ✓'); drawReports(); }
+    catch (e) { toast(e.message, 6000); }
+  }; });
+  body.querySelectorAll('[data-editreport]').forEach((b) => { b.onclick = () => {
+    const r = reps.reports.find((x) => x.id === Number(b.dataset.editreport));
+    const box = $('#repedit-' + r.id);
+    box.innerHTML = `<div class="card"><label>Title</label><input id="reTitle" value="${esc(r.lang === 'es' && r.titleEn ? r.titleEn : r.title)}">
+      <label>Details</label><textarea id="reBody" rows="3">${esc(r.lang === 'es' && r.bodyEn ? r.bodyEn : (r.body || ''))}</textarea>
+      <label>Site</label><select id="reSite">${sts.sites.map((s) => `<option value="${s.id}" ${s.id === r.siteId ? 'selected' : ''}>${esc(custPrefix(s.customerName))}${esc(s.name)}</option>`).join('')}</select>
+      <button id="reSave">Save correction</button> <span class="err" id="reErr"></span></div>`;
+    $('#reSave').onclick = async () => {
+      try { await api('/api/manager/reports/' + r.id, { method: 'PUT', body: { title: $('#reTitle').value, body: $('#reBody').value, siteId: Number($('#reSite').value) } }); toast('Report corrected ✓'); drawReports(); }
+      catch (e) { $('#reErr').textContent = e.message; }
+    };
+  }; });
+  body.querySelectorAll('[data-delreport]').forEach((b) => { b.onclick = async () => {
+    if (!confirm('Delete this report? (It stays recoverable in History.)')) return;
+    try { await api('/api/manager/reports/' + b.dataset.delreport, { method: 'DELETE' }); toast('Report deleted ✓'); drawReports(); }
     catch (e) { toast(e.message, 6000); }
   }; });
   body.querySelectorAll('[data-origreport]').forEach((b) => { b.onclick = () => {
@@ -1295,7 +1323,7 @@ async function drawCustomerDetail(id) {
         <div class="fix"><button class="small" data-openmwo="${w.id}">Open</button></div></div>`).join('') : '<p class="muted">No work orders for this customer yet.</p>'}
       <h4>Field reports</h4>
       ${d.reports.length ? d.reports.map((r) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
-        <div><strong>${esc(r.lang === 'es' && r.titleEn ? r.titleEn : r.title)}</strong> <span class="pill ${r.status}">${r.status}</span><br>
+        <div><strong>${esc(r.lang === 'es' && r.titleEn ? r.titleEn : r.title)}</strong> <span class="pill ${r.status}">${r.status}</span>${r.editedAt ? ' <span class="pill">Edited by manager</span>' : ''}<br>
         <span class="muted">${esc(r.employeeName)} · ${esc(r.siteName)} · ${fmtDT(r.createdAt)}</span></div>
         <div class="fix"><button class="small secondary" data-openreport="${r.id}">View</button></div></div>`).join('') : '<p class="muted">No reports for this customer yet.</p>'}
     </div>
@@ -1358,7 +1386,7 @@ async function drawCustSite(siteId) {
         <div class="fix"><button class="small" data-openmwo="${w.id}">Open</button></div></div>`).join('') : '<p class="muted">No work orders at this site yet.</p>'}
       <h4>Field reports</h4>
       ${siteReps.length ? siteReps.map((r) => `<div class="row" style="border-bottom:1px solid var(--line);padding:6px 0">
-        <div><strong>${esc(r.lang === 'es' && r.titleEn ? r.titleEn : r.title)}</strong> <span class="pill ${r.status}">${r.status}</span><br>
+        <div><strong>${esc(r.lang === 'es' && r.titleEn ? r.titleEn : r.title)}</strong> <span class="pill ${r.status}">${r.status}</span>${r.editedAt ? ' <span class="pill">Edited by manager</span>' : ''}<br>
         <span class="muted">${esc(r.employeeName)} · ${fmtDT(r.createdAt)}</span></div>
         <div class="fix"><button class="small secondary" data-openreport="${r.id}">View</button></div></div>`).join('') : '<p class="muted">No reports at this site yet.</p>'}
     </div>`;
@@ -1685,8 +1713,8 @@ async function drawSetup() {
   body.innerHTML = `
     <div class="card"><h3>Crew</h3>
       ${emps.employees.map((e) => `<div class="row"><div><strong>${esc(e.name)}</strong> ${e.role ? '· ' + esc(e.role) : ''} <span class="pill">${e.team === 'janitorial' ? 'Janitorial team' : 'GC team'}</span> ${e.hasPin ? '· PIN set' : ''} ${e.active ? '' : '· <span class="err">inactive</span>'}<br>
-      <span class="muted" id="link-${e.id}"></span></div>
-      <div class="fix"><button class="small secondary" data-link="${e.id}">Show personal link</button> <button class="small secondary" data-editemp="${e.id}">Edit</button></div></div>
+      <span class="muted" id="link-${e.id}"></span><span class="muted" id="pin-${e.id}"></span>${e.hasPin && !e.pinViewable ? '<br><span class="muted">PIN not viewable (set before this update) — set a new PIN to make it viewable.</span>' : ''}</div>
+      <div class="fix"><button class="small secondary" data-link="${e.id}">Show personal link</button>${e.hasPin && e.pinViewable ? ` <button class="small secondary" data-showpin="${e.id}">Show PIN</button>` : ''} <button class="small secondary" data-editemp="${e.id}">Edit</button></div></div>
       <div id="empedit-${e.id}"></div>`).join('')}
       <h4>Add employee</h4>
       <label>Name</label><input id="neName"><label>Role</label><input id="neRole"><label>PIN (optional)</label><input id="nePin" inputmode="numeric">
@@ -1713,9 +1741,7 @@ async function drawSetup() {
       <label>Customer</label><select id="nsCust">${custOpts(setupPreselectCustomer)}</select>
       <button id="nsAdd">Add site</button></div>
     <div class="card"><h3>Field work profile</h3>
-      <p class="muted">The Work as GC / Work as Janitor tabs run through ONE employee record of your own — your field punches, reports, job time and hours land on it, under the normal rules. ${fprof.fieldEmployee ? `Current profile: <strong>${esc(fprof.fieldEmployee.name)}</strong> <span class="pill">${fprof.fieldEmployee.team === 'janitorial' ? 'Janitorial team' : 'GC team'}</span>.` : 'Not set yet.'}</p>
-      ${fieldProfileWarning(fprof.fieldEmployee)}
-      ${fieldProfileFormHtml(fprof.employees, fprof.fieldEmployee)}
+      ${fieldProfileCardHtml(fprof)}
     </div>
     <div class="card"><h3>Manager password</h3>
       <label>Current password</label><input id="cpCur" type="password" autocomplete="current-password">
@@ -1731,7 +1757,7 @@ async function drawSetup() {
       <p class="muted">California overtime is figured by workweek: over 40 regular hours in a workweek is overtime, and working all 7 days of a workweek makes the 7th day overtime/double time. Reports are calculated from the punches, so changing this recalculates every pay period right away.</p>
     </div>`;
   if (setupPreselectCustomer) setupPreselectCustomer = null; // consumed by the Add-site form above
-  bindFieldProfileForm(fprof.employees, () => drawSetup());
+  bindFieldProfileForm(fprof, () => drawSetup());
   $('#cpSave').onclick = async () => {
     const errEl = $('#cpErr');
     if ($('#cpNew').value !== $('#cpConfirm').value) { errEl.textContent = 'The new passwords do not match.'; return; }
@@ -1756,6 +1782,15 @@ async function drawSetup() {
     const rs = document.createElement('button'); rs.className = 'small secondary'; rs.textContent = 'New link (kills old)';
     rs.onclick = async () => { await api('/api/manager/employees/' + b.dataset.link + '/link/reset', { method: 'POST' }); toast('New link issued — tap Show personal link again.'); el.textContent = ''; };
     el.append(cp, ' ', rs);
+  }; });
+  body.querySelectorAll('[data-showpin]').forEach((b) => { b.onclick = async () => {
+    const el = $('#pin-' + b.dataset.showpin);
+    if (el.dataset.shown) { el.textContent = ''; delete el.dataset.shown; b.textContent = 'Show PIN'; return; }
+    try {
+      const r = await api('/api/manager/employees/' + b.dataset.showpin + '/pin');
+      if (r.viewable) { el.innerHTML = `<br>PIN: <strong>${esc(r.pin)}</strong>`; el.dataset.shown = '1'; b.textContent = 'Hide PIN'; }
+      else el.innerHTML = '<br>PIN not viewable (set before this update) — set a new PIN to make it viewable.';
+    } catch (e) { toast(e.message, 6000); }
   }; });
   body.querySelectorAll('[data-editemp]').forEach((b) => { b.onclick = () => {
     const e = emps.employees.find((x) => x.id === Number(b.dataset.editemp));
